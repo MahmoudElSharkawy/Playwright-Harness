@@ -7,8 +7,8 @@
 ### Upgrade actions
 
 - Download the 4.5.0 archive and checksum from the same release, verify SHA-256, and re-run setup in each consumer project.
-- Copy `examples/src/config/logging.ts` to `src/config/logging.ts` and set the console output defaults there. (#170)
-- Copy `Logger.ts` and `UiActions.ts` from `examples/src/utils/` and merge the logging changes into your utilities.
+- After setup, use the installed `examples/src/config/logging.ts` as a reference when adding console output defaults to your `src/config/logging.ts`. (#170)
+- Use `Logger.ts` and `UiActions.ts` under the installed `examples/src/utils/` as references when integrating shared logging into your utilities. Preserve project customizations.
 - Migrate `UiControls` imports and page actions to a `UiActions` instance.
 - Rename `src/utils/DBActions.ts` to `src/utils/DbActions.ts` and update imports and constructor calls to `DbActions`.
 
