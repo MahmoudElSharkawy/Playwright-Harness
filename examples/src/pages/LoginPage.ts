@@ -29,8 +29,8 @@ export class LoginPage {
   ///// Actions
 
   async navigate() {
-    await step(`Navigate to Login Page`, async () => {
-      await this.page.goto(this.url);
+    await step('Navigate to Login Page', async () => {
+      await this.ui.goto(this.page, this.url);
     });
   }
 

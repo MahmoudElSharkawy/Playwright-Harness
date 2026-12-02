@@ -23,6 +23,8 @@ Direct page entry uses public async `navigate()` under
 
 ## 2. Wrap the entire body in exactly one Allure step
 
+Use plain Allure `step()` for each page action. Eligible `UiActions` calls attach screenshots inside that step and use the affected locator when available. Assertion wrappers handle validation screenshots.
+
 Iron law §4.6: every action method opens exactly ONE Allure step of its own,
 with a business-readable title. The step opens as the first statement and
 closes as the last. Lifecycle cleanup may return before its step when there is no
@@ -42,7 +44,7 @@ settled forms; match the file you are in.
 ```ts
 async navigate() {
   await step(`Navigate to Login Page`, async () => {
-    await this.page.goto(this.url);
+    await this.ui.goto(this.page, this.url);
   });
 }
 ```

@@ -58,6 +58,7 @@ test('all locator assertion wrappers retain their selector after the arrow in Al
   const compiled = stripTypeScriptTypes(source).replace(/import\s*\{[^}]+\}\s*from\s*['"]@playwright\/test['"];?/, "const {expect}=require('@playwright/test');")
     .replace("import { infoEnabled, loggingDefaults } from '../config/logging.js';", 'const loggingDefaults = {expects: false}, infoEnabled = () => false;')
     .replace("import { Logger } from './Logger.js';", 'const Logger = {info() {}, error() {}};')
+    .replace("import { captureUi } from './UiScreenshot.js';", 'const captureUi = async () => {};')
     .replace(/\bexport /g, '') + '\nmodule.exports={' + exported.join(',') + '};';
   const memoryModule = new Module(sourcePath); memoryModule.filename = sourcePath; memoryModule.paths = Module._nodeModulePaths(dirname(sourcePath));
   memoryModule._compile(compiled, sourcePath);

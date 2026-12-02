@@ -2,39 +2,50 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import { expect, type BrowserContext, type Locator, type Page } from '@playwright/test';
 import { infoEnabled, loggingDefaults } from '../config/logging.js';
 import { Logger } from './Logger.js';
+import { captureUi } from './UiScreenshot.js';
 
 const retryScope = new AsyncLocalStorage<boolean>();
 
-/** Performs Playwright UI actions on caller-owned locators and logs their outcomes. */
+/** Performs Playwright UI actions and records their outcomes and screenshots. */
 export class UiActions {
   /** Clicks a locator with the optional Playwright click settings. */
   click(locator: Locator, ...args: Parameters<Locator['click']>): ReturnType<Locator['click']> {
-    return this.perform('Click', () => locator.click(...args));
+    return this.perform('Click', () => locator.click(...args), locator);
   }
 
   /** Fills a locator and keeps the field value out of the action log. */
   fill(locator: Locator, ...args: Parameters<Locator['fill']>): ReturnType<Locator['fill']> {
-    return this.perform('Fill', () => locator.fill(...args));
+    return this.perform('Fill', () => locator.fill(...args), locator);
   }
 
   /** Types text as individual key events and keeps the text out of the action log. */
   pressSequentially(locator: Locator, ...args: Parameters<Locator['pressSequentially']>): ReturnType<Locator['pressSequentially']> {
-    return this.perform('Press sequentially', () => locator.pressSequentially(...args));
+    return this.perform('Press sequentially', () => locator.pressSequentially(...args), locator);
   }
 
   /** Sends a key or key combination to a locator. */
   press(locator: Locator, ...args: Parameters<Locator['press']>): ReturnType<Locator['press']> {
-    return this.perform('Press', () => locator.press(...args));
+    return this.perform('Press', () => locator.press(...args), locator);
   }
 
   /** Checks a checkbox or radio button using Playwright's check behavior. */
   check(locator: Locator, ...args: Parameters<Locator['check']>): ReturnType<Locator['check']> {
-    return this.perform('Check', () => locator.check(...args));
+    return this.perform('Check', () => locator.check(...args), locator);
   }
 
   /** Selects options in a native select element and returns their values. */
   selectOption(locator: Locator, ...args: Parameters<Locator['selectOption']>): ReturnType<Locator['selectOption']> {
-    return this.perform('Select option', () => locator.selectOption(...args));
+    return this.perform('Select option', () => locator.selectOption(...args), locator);
+  }
+
+  /** Navigates with Playwright's options and returns the response. */
+  goto(page: Page, ...args: Parameters<Page['goto']>): ReturnType<Page['goto']> {
+    return this.perform('Navigate', () => page.goto(...args), page);
+  }
+
+  /** Waits for a locator with Playwright's options. */
+  waitFor(locator: Locator, ...args: Parameters<Locator['waitFor']>): ReturnType<Locator['waitFor']> {
+    return this.perform('Wait for element', () => locator.waitFor(...args), locator);
   }
 
   /**
@@ -49,7 +60,7 @@ export class UiActions {
     await this.perform('Navigate', async () => {
       await page.goto(url, { waitUntil: 'domcontentloaded' });
       await page.waitForLoadState('load', { timeout: 15_000 }).catch(() => undefined);
-    });
+    }, page);
   }
 
   /**
@@ -76,7 +87,7 @@ export class UiActions {
         }
       }
       return false;
-    });
+    }, optionSearch_input);
   }
 
   /**
@@ -101,7 +112,7 @@ export class UiActions {
         }
       }
       return false;
-    });
+    }, radio_input);
   }
 
   /**
@@ -124,7 +135,7 @@ export class UiActions {
         }
       }
       return false;
-    });
+    }, field);
   }
 
   /**
@@ -144,7 +155,7 @@ export class UiActions {
         }
       }
       return false;
-    });
+    }, toggle_button);
   }
 
   /**
@@ -169,7 +180,7 @@ export class UiActions {
         await firstDigit_input.fill('');
       }
       return false;
-    });
+    }, firstDigit_input);
   }
 
   /**
@@ -194,7 +205,7 @@ export class UiActions {
         }
       }
       return false;
-    });
+    }, field);
   }
 
   /**
@@ -240,7 +251,7 @@ export class UiActions {
         }
       }
       return false;
-    });
+    }, field);
   }
 
   /**
@@ -264,7 +275,7 @@ export class UiActions {
         await field.fill('').catch(() => undefined);
       }
       return false;
-    });
+    }, field);
   }
 
   /**
@@ -291,25 +302,28 @@ export class UiActions {
       void finalOpened.catch(() => undefined);
       await trigger_button.click();
       return await finalOpened;
-    });
+    }, trigger_button);
   }
 
-  /** Logs the outer action outcome under a readable `action` name. Retry helpers return false on exhaustion. */
-  private async perform<T>(action: string, run: () => Promise<T>): Promise<T> {
-    if (retryScope.getStore()) {
-      return run();
-    }
+  /** Logs the outer outcome and captures each eligible UI call under its caller's step. */
+  private async perform<T>(action: string, run: () => Promise<T>, evidence?: Locator | Page): Promise<T> {
+    const log = !retryScope.getStore();
+    let result: T;
     try {
-      const result = await run();
+      result = await run();
+    } catch (error) {
+      if (log) Logger.error('UI', `${action} failed`);
+      if (evidence) await captureUi('Action', action, evidence, true);
+      throw error;
+    }
+    if (log) {
       if (result === false) {
         Logger.warn('UI', `${action} exhausted its attempts`);
       } else if (infoEnabled(process.env.UI_CONSOLE_LOGS, loggingDefaults.ui)) {
         Logger.info('UI', `${action} succeeded`);
       }
-      return result;
-    } catch (error) {
-      Logger.error('UI', `${action} failed`);
-      throw error;
     }
+    if (evidence && result !== false) await captureUi('Action', action, evidence, false);
+    return result;
   }
 }
