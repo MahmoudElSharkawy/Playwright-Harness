@@ -54,29 +54,48 @@ async function visibleTargets(locator: Locator, fullPage: boolean, collection: b
 
 export async function captureUi(kind: 'Action' | 'Assertion', title: string, receiver: Page | Locator,
   failed: boolean, target?: Locator, collection = false): Promise<void> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     const info = test.info();
     const settings: ScreenshotSettings | undefined = info.project.metadata.screenshots ?? info.config.metadata.screenshots;
     if (!settings || (!failed && (settings.mode === 'only-on-failure' || (kind === 'Action' && settings.mode === 'on-expect')))) return;
     const page = 'page' in receiver ? receiver.page() : receiver;
     if (page.isClosed()) return;
-    const fullPage = settings.area === 'full-page';
-    const highlight = failed && settings.annotated && target;
-    const before = highlight ? await visibleTargets(highlight, fullPage, collection) : undefined;
-    let bytes = await page.screenshot({fullPage, scale: 'css', timeout: 5000});
-    if (failed && settings.annotated) {
-      const after = before?.boxes.length && highlight ? await visibleTargets(highlight, fullPage, collection) : undefined;
-      const stable = after && JSON.stringify(before) === JSON.stringify(after) ? after : undefined;
-      const label = kind === 'Action' ? 'Action failed' : 'Check failed';
-      let detail = '';
-      if (!stable?.boxes.length) detail = target ? 'Target could not be reliably highlighted. ' : 'No specific element to highlight. ';
-      else if (stable.visible > 10) detail = 'Showing 10 of ' + stable.visible + ' visible matches. ';
-      const caption = label + ' · ' + detail + title;
-      try { bytes = annotateScreenshot(bytes, caption, info.config.configFile, stable?.boxes, label); }
-      catch { /* Attach the original PNG. */ }
-    }
-    await info.attach(kind + (failed ? ' failed' : ' passed') + ' — ' + title, {body: bytes, contentType: 'image/png'});
+    // TestInfo exposes the configured timeout but only its pinned runner exposes the start time.
+    // Reserve time to return the action result or rethrow its original error.
+    const started = (info as typeof info & {_startWallTime?: number})._startWallTime;
+    const budget = info.timeout ? Math.min(5000, (started ?? 0) + info.timeout - Date.now() - 250) : 5000;
+    if (budget <= 0) return;
+    const deadline = performance.now() + budget;
+    const capture = async () => {
+      const fullPage = settings.area === 'full-page';
+      const highlight = failed && settings.annotated && target;
+      const before = highlight ? await visibleTargets(highlight, fullPage, collection) : undefined;
+      const remaining = Math.ceil(deadline - performance.now());
+      if (remaining <= 0) return;
+      let bytes = await page.screenshot({fullPage, scale: 'css', timeout: remaining});
+      if (performance.now() >= deadline) return;
+      if (failed && settings.annotated) {
+        const after = before?.boxes.length && highlight ? await visibleTargets(highlight, fullPage, collection) : undefined;
+        if (performance.now() >= deadline) return;
+        const stable = after && JSON.stringify(before) === JSON.stringify(after) ? after : undefined;
+        const label = kind === 'Action' ? 'Action failed' : 'Check failed';
+        let detail = '';
+        if (!stable?.boxes.length) detail = target ? 'Target could not be reliably highlighted. ' : 'No specific element to highlight. ';
+        else if (stable.visible > 10) detail = 'Showing 10 of ' + stable.visible + ' visible matches. ';
+        const caption = label + ' · ' + detail + title;
+        try { bytes = annotateScreenshot(bytes, caption, info.config.configFile, stable?.boxes, label); }
+        catch { /* Attach the original PNG. */ }
+      }
+      if (performance.now() < deadline)
+        await info.attach(kind + (failed ? ' failed' : ' passed') + ' — ' + title, {body: bytes, contentType: 'image/png'});
+    };
+    await Promise.race([
+      capture(),
+      new Promise<void>(done => { timer = setTimeout(done, budget); }),
+    ]);
   } catch { /* Evidence is best effort, including after a page closes. */ }
+  finally { clearTimeout(timer); }
 }
 
 /** A single business action step, including its return value and screenshot. */

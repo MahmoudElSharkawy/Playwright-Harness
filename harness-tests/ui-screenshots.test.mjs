@@ -32,14 +32,16 @@ test('a missing renderer, closed page or failed attachment preserves the action 
       await expect(fail()).rejects.toBe(original);
       throw original;
     });
-    test('poll reaches the test deadline',async({page})=>{
+    for (const scenario of ['poll reaches the test deadline','short matcher timeout','action failure']) test(scenario,async({page})=>{
       test.setTimeout(2000);
       const screenshot=page.screenshot.bind(page);
       page.screenshot=async options=>{
         if(options?.scale==='css') await new Promise(done=>setTimeout(done,2500));
         return screenshot(options);
       };
-      await expectToHaveMatchingCount('the pending rows',page.locator('body'),page.locator('li'),'item',{timeout:10000});
+      if (scenario==='action failure') await uiActionStep(page,'Open order',async()=>{throw Error('original action error')});
+      else await expectToHaveMatchingCount('the pending rows',page.locator('body'),page.locator('li'),'item',
+        {timeout:scenario==='short matcher timeout' ? 300 : 10000});
     });`);
   const run = spawnSync(process.execPath, [join(examples, 'node_modules/@playwright/test/cli.js'), 'test'], {cwd: root, encoding: 'utf8', timeout: 45000});
   assert.equal(run.status, 1, run.stderr);
@@ -48,9 +50,11 @@ test('a missing renderer, closed page or failed attachment preserves the action 
   assert.match(attempt.error.message, /^Error: original action error/);
   const stepImages = attempt.attachments.filter(a => a.name.startsWith('Action failed'));
   assert.equal(stepImages.length, 1);
-  const deadline = specs[1].tests[0].results[0];
-  assert.equal(deadline.status, 'failed');
-  assert.match(deadline.error.message, /Expect the pending rows/);
+  for (const spec of specs.slice(1)) {
+    const result = spec.tests[0].results[0];
+    assert.equal(result.status, 'failed', spec.title);
+    assert.match(result.error.message, spec.title === 'action failure' ? /original action error/ : /Expect the pending rows/);
+  }
 });
 
 test('UI screenshots reach the matching report step and the native failure reporter in all 12 configurations', {timeout: 180000}, t => {

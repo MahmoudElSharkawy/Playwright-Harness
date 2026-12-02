@@ -87,10 +87,7 @@ async function runAsyncAssertion(receiver: Locator | Page, title: string, check:
   try {
     await check(title);
   } catch (error) {
-    // Native polling may finish just before the overall deadline. Preserve its error
-    // when Playwright already reports an exhausted test budget.
-    const testTimedOut = error instanceof Error && /(?:^|\n)\s*(?:- )?Test timeout of \d+ms exceeded\b/.test(error.message);
-    if (!testTimedOut) await captureUi('Assertion', subject, receiver, true, target, collection);
+    await captureUi('Assertion', subject, receiver, true, target, collection);
     logAssertion(title, false);
     throw error;
   }
