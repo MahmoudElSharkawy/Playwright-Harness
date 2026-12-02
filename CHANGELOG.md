@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+## 4.6.0 — Configurable UI screenshots in Allure
+
+### Upgrade actions
+
+- Download the 4.6.0 archive and checksum from the same release, verify SHA-256, and re-run setup in each consumer project.
+- To enable automatic UI screenshots in an existing project, merge the installed starter's reporting settings, Playwright config, and screenshot utilities. See “Automatic UI screenshots” in the installed `docs/reporting.md` for reporter registration and dependencies.
+
+### Changes
+
+- Attach annotated viewport screenshots to failures from supported `UiActions` calls and UI assertions in their existing Allure steps by default. Choose `on-expect` to include passing UI assertions or `always-on` to also include successful supported `UiActions` calls.
+- Choose viewport or full-page captures and turn failure annotations off when plain images are preferred. Automatic capture respects the remaining test time and keeps Playwright's native failure screenshot when available.
+
 ## 4.5.0 — Shared logging for Playwright utilities
 
 ### Upgrade actions
