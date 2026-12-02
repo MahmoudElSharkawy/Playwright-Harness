@@ -398,22 +398,25 @@ Set the defaults in `src/config/reporting.ts` or override them for a run in the 
 
 | Setting | Default | Other values |
 | --- | --- | --- |
-| `SCREENSHOT_MODE` | `only-on-failure` captures failed UI actions and assertions | `on-expect` also captures passing UI assertions. `always-on` also captures passing UI action methods. |
+| `SCREENSHOT_MODE` | `only-on-failure` captures failed `UiActions` calls and UI assertions | `on-expect` also captures passing UI assertions. `always-on` also captures successful `UiActions` calls. |
 | `SCREENSHOT_AREA` | `viewport` | `full-page` |
 | `SCREENSHOT_ANNOTATED` | `true` adds captions and available highlights to failures | `false` keeps all images plain |
 
-Step images appear in the existing action or verification step after the action or assertion settles.
+Each eligible `UiActions` call or assertion adds one image after it settles, inside the
+existing action or verification step. A business action that calls `ui.fill()` and
+`ui.click()` adds two images in `always-on`. Calls made explicitly in a retry callback
+follow the same policy. Internal attempts and probes carry no screenshots of their own.
 Playwright also attaches its end-of-test failure screenshot when available.
 Captures above 16 megapixels use the original PNG to bound memory use. An exhausted
 test deadline can leave only the native failure image.
 
-**Existing projects** should merge the starter’s reporting settings, Playwright config and
-`Expects.ts`. Copy `UiScreenshot.ts`, `ScreenshotImage.ts` and `ScreenshotReporter.ts` into
+**Existing projects** should merge the starter’s reporting settings, Playwright config,
+`UiActions.ts` and `Expects.ts`. Copy `UiScreenshot.ts`, `ScreenshotImage.ts` and `ScreenshotReporter.ts` into
 `src/utils/` and install the starter versions of `@napi-rs/canvas`, `pngjs` and `@types/pngjs`.
 Resolve `metadata.screenshots` after dotenv loads, set the native screenshot area, and register
-`ScreenshotReporter.ts` first. Wrap page actions in `uiActionStep(this.page, title, body)`.
-Pass `{target: locator}` as the fourth argument for an action with a single known target.
-Validation methods continue to call the assertion wrappers inside their existing Allure step.
+`ScreenshotReporter.ts` first. Keep plain Allure `step()` calls in page actions and
+validations. Use supported `UiActions` calls for action screenshots, including `ui.goto()`
+and `ui.waitFor()`. Direct Playwright calls have end-of-test failure coverage.
 
 ## Normal consumer reports and upgrades
 

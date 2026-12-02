@@ -3,7 +3,6 @@ import { type Page, type Locator } from '@playwright/test';
 import { step } from 'allure-js-commons';
 import { applications } from '../config/applications';
 import { expectToBeVisible, expectToHaveText } from '../utils/Expects';
-import { uiActionStep } from '../utils/UiScreenshot';
 import { UiActions } from '../utils/UiActions';
 
 export class LoginPage {
@@ -30,13 +29,13 @@ export class LoginPage {
   ///// Actions
 
   async navigate() {
-    await uiActionStep(this.page, `Navigate to Login Page`, async () => {
-      await this.page.goto(this.url);
+    await step('Navigate to Login Page', async () => {
+      await this.ui.goto(this.page, this.url);
     });
   }
 
   async login(username: string, password: string) {
-    await uiActionStep(this.page, 'Log in with configured credentials', async () => {
+    await step('Log in with configured credentials', async () => {
       await this.ui.fill(this.loginUsername_input, username);
       await this.ui.fill(this.loginPassword_input, password);
       await this.ui.click(this.login_button);

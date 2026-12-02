@@ -1,5 +1,4 @@
 import { test, type Locator, type Page } from '@playwright/test';
-import { step } from 'allure-js-commons';
 import type { ScreenshotSettings } from '../config/reporting.js';
 import { annotateScreenshot, type Box } from './ScreenshotImage.js';
 
@@ -59,8 +58,10 @@ export async function captureUi(kind: 'Action' | 'Assertion', title: string, rec
     const info = test.info();
     const settings: ScreenshotSettings | undefined = info.project.metadata.screenshots ?? info.config.metadata.screenshots;
     if (!settings || (!failed && (settings.mode === 'only-on-failure' || (kind === 'Action' && settings.mode === 'on-expect')))) return;
-    const page = 'page' in receiver ? receiver.page() : receiver;
+    const isLocator = 'page' in receiver;
+    const page = isLocator ? receiver.page() : receiver;
     if (page.isClosed()) return;
+    const affected = target ?? (kind === 'Action' && isLocator ? receiver : undefined);
     // TestInfo exposes the configured timeout but only its pinned runner exposes the start time.
     // Reserve time to return the action result or rethrow its original error.
     const started = (info as typeof info & {_startWallTime?: number})._startWallTime;
@@ -69,7 +70,7 @@ export async function captureUi(kind: 'Action' | 'Assertion', title: string, rec
     const deadline = performance.now() + budget;
     const capture = async () => {
       const fullPage = settings.area === 'full-page';
-      const highlight = failed && settings.annotated && target;
+      const highlight = failed && settings.annotated && affected;
       const before = highlight ? await visibleTargets(highlight, fullPage, collection) : undefined;
       const remaining = Math.ceil(deadline - performance.now());
       if (remaining <= 0) return;
@@ -81,7 +82,7 @@ export async function captureUi(kind: 'Action' | 'Assertion', title: string, rec
         const stable = after && JSON.stringify(before) === JSON.stringify(after) ? after : undefined;
         const label = kind === 'Action' ? 'Action failed' : 'Check failed';
         let detail = '';
-        if (!stable?.boxes.length) detail = target ? 'Target could not be reliably highlighted. ' : 'No specific element to highlight. ';
+        if (!stable?.boxes.length) detail = affected ? 'Target could not be reliably highlighted. ' : 'No specific element to highlight. ';
         else if (stable.visible > 10) detail = 'Showing 10 of ' + stable.visible + ' visible matches. ';
         const caption = label + ' · ' + detail + title;
         try { bytes = annotateScreenshot(bytes, caption, info.config.configFile, stable?.boxes, label); }
@@ -96,15 +97,4 @@ export async function captureUi(kind: 'Action' | 'Assertion', title: string, rec
     ]);
   } catch { /* Evidence is best effort, including after a page closes. */ }
   finally { clearTimeout(timer); }
-}
-
-/** A single business action step, including its return value and screenshot. */
-export async function uiActionStep<T>(page: Page, title: string, body: () => Promise<T>, options?: {target?: Locator}): Promise<T> {
-  return step(title, async () => {
-    let result: T;
-    try { result = await body(); }
-    catch (error) { await captureUi('Action', title, page, true, options?.target); throw error; }
-    await captureUi('Action', title, page, false);
-    return result;
-  });
 }

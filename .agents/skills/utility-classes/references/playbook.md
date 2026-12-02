@@ -451,8 +451,9 @@ Contract:
 ## 19. UI actions and lighter-weight facades
 
 Use `UiActions` in page objects for clicks, fills, sequential typing, key presses,
-checks and selections. Pass the page-owned locator and native Playwright options
-to the method. The facade logs the action name and outcome only. Successful actions
+checks, selections, navigation and locator waits. Pass the page-owned locator or page
+and native Playwright options. Eligible calls attach a screenshot inside the existing
+Allure step. The facade logs the action name and outcome only. Successful actions
 log with `UI_CONSOLE_LOGS=true`, and failures log once before the original error
 propagates. The bounded widget helpers use the same class. They log a single outcome
 for the whole helper, with one warning if they exhaust their attempts and return.

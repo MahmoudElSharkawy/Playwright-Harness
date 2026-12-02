@@ -23,7 +23,7 @@ Direct page entry uses public async `navigate()` under
 
 ## 2. Wrap the entire body in exactly one Allure step
 
-For UI screenshot reporting, wrap each page action in `uiActionStep(this.page, title, body)` from `src/utils/UiScreenshot`. It owns the single Allure step and preserves the return value. Supply `{target: locator}` as a fourth argument only for a known target. Keep validation screenshots inside the existing assertion wrappers.
+Use plain Allure `step()` for each page action. Eligible `UiActions` calls attach screenshots inside that step and use the affected locator when available. Assertion wrappers handle validation screenshots.
 
 Iron law §4.6: every action method opens exactly ONE Allure step of its own,
 with a business-readable title. The step opens as the first statement and
@@ -44,7 +44,7 @@ settled forms; match the file you are in.
 ```ts
 async navigate() {
   await step(`Navigate to Login Page`, async () => {
-    await this.page.goto(this.url);
+    await this.ui.goto(this.page, this.url);
   });
 }
 ```

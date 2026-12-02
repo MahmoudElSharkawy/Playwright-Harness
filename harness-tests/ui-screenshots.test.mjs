@@ -17,11 +17,17 @@ test('a missing renderer, closed page or failed attachment preserves the action 
     use:{screenshot:'only-on-failure'}, reporter:[['./src/utils/ScreenshotReporter.ts'],['json',{outputFile:'result.json'}]]
   };`);
   writeFileSync(join(root, 'fallback.spec.ts'), `import {test,expect} from '@playwright/test';
-    import {uiActionStep} from './src/utils/UiScreenshot';
+    import {UiActions} from './src/utils/UiActions';
     import {expectToHaveMatchingCount} from './src/utils/Expects';
+    const ui=new UiActions();
+    function failClick(page,error) {
+      const locator=page.locator('button');
+      locator.click=async()=>{throw error};
+      return ui.click(locator);
+    }
     test('fallback',async({page})=>{
       const original=new Error('original action error');
-      const fail=()=>uiActionStep(page,'Open order',async()=>{throw original});
+      const fail=()=>failClick(page,original);
       const bytes=await page.screenshot();
       await expect(fail()).rejects.toBe(original);
       expect(test.info().attachments.find(a=>a.name.startsWith('Action failed')).body).toEqual(bytes);
@@ -39,7 +45,7 @@ test('a missing renderer, closed page or failed attachment preserves the action 
         if(options?.scale==='css') await new Promise(done=>setTimeout(done,2500));
         return screenshot(options);
       };
-      if (scenario==='action failure') await uiActionStep(page,'Open order',async()=>{throw Error('original action error')});
+      if (scenario==='action failure') await failClick(page,Error('original action error'));
       else await expectToHaveMatchingCount('the pending rows',page.locator('body'),page.locator('li'),'item',
         {timeout:scenario==='short matcher timeout' ? 300 : 10000});
     });`);
@@ -80,8 +86,9 @@ test('UI screenshots reach the matching report step and the native failure repor
   assert.equal(run.status, 1, String(run.error ?? '') + run.stdout + run.stderr);
   const directory = join(root, 'allure-results');
   const results = readdirSync(directory).filter(path => path.endsWith('-result.json')).map(path => JSON.parse(readFileSync(join(directory, path))));
-  assert.equal(results.length, projects.length * 3);
-  for (const project of projects) for (const name of ['passing action and two checks', 'collection mismatch', 'action fails before validation']) {
+  const names = ['passing action and two checks', 'collection mismatch', 'action fails before validation', 'passing retry callbacks'];
+  assert.equal(results.length, projects.length * names.length);
+  for (const project of projects) for (const name of names) {
     const result = results.find(r => r.name === name && r.labels.some(l => l.name === 'parentSuite' && l.value === project.name));
     assert.ok(result, project.name + ' ' + name);
     const passing = name.startsWith('passing'), collection = name === 'collection mismatch';
@@ -95,7 +102,8 @@ test('UI screenshots reach the matching report step and the native failure repor
     visit(result, []);
     const {mode, area, annotated} = project.metadata.screenshots;
     const stepImages = images.filter(i => /^(Action|Assertion) (passed|failed)/.test(i.name));
-    const expected = passing ? {'only-on-failure': 0, 'on-expect': 2, 'always-on': 3}[mode] : 1;
+    const retries = name === 'passing retry callbacks';
+    const expected = retries ? (mode === 'always-on' ? 2 : 0) : passing ? {'only-on-failure': 0, 'on-expect': 2, 'always-on': 4}[mode] : 1;
     assert.equal(stepImages.length, expected);
     assert.equal(images.filter(i => i.name === 'screenshot').length, passing ? 0 : 1);
     assert.equal(images.length, expected + Number(!passing) + Number(collection));
@@ -111,7 +119,15 @@ test('UI screenshots reach the matching report step and the native failure repor
       if (annotated && !passing && !manual) assert.ok(png.height > baseHeight);
       else assert.equal(png.height, baseHeight);
       if (image.name.startsWith('Assertion')) assert.ok(image.parents.includes(collection ? 'Verify collection' : 'Verify order'));
-      if (image.name.startsWith('Action')) assert.ok(image.parents.includes(passing ? 'Open order' : 'Open missing order'));
+      if (image.name.startsWith('Action')) {
+        const parents = image.parents.at(-1) === image.name ? image.parents.slice(0, -1) : image.parents;
+        const businessSteps = retries ? ['Open after retry'] : passing ? ['Open order'] : ['Manage orders', 'Open pending order'];
+        assert.deepEqual(parents, businessSteps);
+      }
+      if (annotated && image.name.startsWith('Action failed')) {
+        const offset = (png.width * 35 + 25) * 4;
+        assert.deepEqual([...png.data.subarray(offset, offset + 3)], [197, 22, 36], 'the failed click outlines its button');
+      }
       if (annotated && collection && image.name.startsWith('Assertion')) {
         const y = (area === 'full-page' ? 420 : 40) + 4 + 65;
         const pixel = (x, y) => [...png.data.subarray((png.width * y + x) * 4, (png.width * y + x) * 4 + 3)];

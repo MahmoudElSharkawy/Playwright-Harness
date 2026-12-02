@@ -129,14 +129,25 @@ function expressionEnd(tokens, start) {
   return -1;
 }
 
-/** Conventional page members and direct page.goto calls only; route eligibility and unusual syntax need review. */
+/** Check conventional page members and both native and UiActions navigation calls. */
 export function pageNavigationFindings(text, {spec = false} = {}) {
   const tokens = sourceTokens(text), findings = [], gotos = [], navigations = [];
   const add = (rule, token) => findings.push({rule, start: token.start});
   for (let index = 0; index < tokens.length; index++) {
-    if (tokens[index].kind === 'identifier' && tokens[index].value === 'page'
-      && tokens[index + 1]?.value === '.' && tokens[index + 2]?.value === 'goto'
-      && tokens[index + 3]?.value === '(') gotos.push({index, token: tokens[index], argument: tokens[index + 4]});
+    const receiver = tokens[index];
+    if (receiver.kind !== 'identifier' || tokens[index + 1]?.value !== '.'
+      || tokens[index + 2]?.value !== 'goto' || tokens[index + 3]?.value !== '(') continue;
+    const firstArgument = index + 4;
+    if (receiver.value === 'page') {
+      gotos.push({index, token: receiver, argument: tokens[firstArgument]});
+      continue;
+    }
+    // A facade call takes the page first. Recognize page identifiers and this.page
+    // without assuming that the caller names its UiActions instance "ui".
+    const pageArg = tokens[firstArgument]?.value === 'this' && tokens[firstArgument + 1]?.value === '.'
+      ? firstArgument + 2 : firstArgument;
+    if (tokens[pageArg]?.kind === 'identifier' && /page$/i.test(tokens[pageArg].value)
+      && tokens[pageArg + 1]?.value === ',') gotos.push({index, token: receiver, argument: tokens[pageArg + 2]});
   }
   if (spec) return gotos.map(({token}) => ({rule: 'no-goto-in-spec', start: token.start}));
 

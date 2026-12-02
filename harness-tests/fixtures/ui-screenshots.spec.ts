@@ -1,12 +1,18 @@
 import {test, expect} from '@playwright/test';
 import {step} from 'allure-js-commons';
 import {expectToHaveMatchingCount, expectToHaveText} from './src/utils/Expects';
-import {uiActionStep} from './src/utils/UiScreenshot';
+import {UiActions} from './src/utils/UiActions';
+
+const ui = new UiActions();
 
 test('passing action and two checks', async ({page}) => {
-  await page.setContent('<main style="height:800px"><button>Ready</button></main>');
+  await page.setContent('<main style="height:800px"><input aria-label="Order number"><button>Ready</button></main>');
   const button = page.getByRole('button');
-  const value = await uiActionStep(page, 'Open order', async () => { await button.click(); return 17; }, {target: button});
+  const value = await step('Open order', async () => {
+    await ui.fill(page.getByRole('textbox'), 'ORD-100');
+    await ui.click(button);
+    return 17;
+  });
   expect(value).toBe(17);
   await step('Verify order', async () => {
     await expectToHaveText('the button', button, 'Ready');
@@ -25,6 +31,17 @@ test('collection mismatch', async ({page}) => {
 });
 
 test('action fails before validation', async ({page}) => {
-  await page.setContent('<main style="height:800px">Orders</main>');
-  await uiActionStep(page, 'Open missing order', () => page.locator('button').click({timeout: 200}));
+  await page.setContent('<main style="height:800px"><button disabled style="position:absolute;left:25px;top:25px">Open</button></main>');
+  const button = page.getByRole('button');
+  await step('Manage orders', () => step('Open pending order', () =>
+    ui.retryUntilSucceeded(() => ui.click(button, {timeout: 200}), async () => false),
+  ));
+});
+
+test('passing retry callbacks', async ({page}) => {
+  await page.setContent('<main style="height:800px"><button>Ready</button></main>');
+  const button = page.getByRole('button');
+  let probes = 0;
+  await step('Open after retry', () => ui.retryUntilSucceeded(() => ui.click(button), async () => ++probes === 2));
+  expect(probes).toBe(2);
 });

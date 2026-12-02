@@ -127,7 +127,7 @@ record outcomes are checked separately in `verify*` methods. A supported route t
 requires authentication is still directly routable: preserve authentication/data
 prerequisites and existing page/context ownership before calling `navigate()`.
 
-`page.goto()` belongs only inside the owning navigation action, never in a spec,
+`page.goto()` and `ui.goto()` belong only inside the owning navigation action, never in a spec,
 hook, constructor, another action, or validation. A direct-entry step calls that page's
 `navigate()` with its route inputs. A step testing a link, menu, redirect or multi-page
 journey keeps the original business interaction and checkpoints; do not bypass it by
