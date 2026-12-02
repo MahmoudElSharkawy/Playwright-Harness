@@ -11,7 +11,7 @@
 
 ### Changes
 
-- Attach annotated viewport screenshots to failures from supported `UiActions` calls and UI assertions in their existing Allure steps by default. Choose `on-expect` to include passing UI assertions or `always-on` to also include successful supported `UiActions` calls.
+- By default, failed supported `UiActions` calls and web-first `Expects` assertions attach annotated viewport screenshots in their existing Allure steps. Choose `on-expect` to capture passing assertions too or `always-on` to also capture successful supported `UiActions` calls.
 - Choose viewport or full-page captures and turn failure annotations off when plain images are preferred. Automatic capture respects the remaining test time and keeps Playwright's native failure screenshot when available.
 
 ## 4.5.0 — Shared logging for Playwright utilities
