@@ -392,6 +392,29 @@ remote publishing, status reclassification, gates, reruns and history aggregatio
 not enabled. Timestamped native run bundles are not Allure JSONL trend history. CSP blocks outbound
 analytics/scripts/connections while retaining embedded assets before hashing.
 
+## Automatic UI screenshots
+
+Set the defaults in `src/config/reporting.ts` or override them for a run in the environment or `.env`.
+
+| Setting | Default | Other values |
+| --- | --- | --- |
+| `SCREENSHOT_MODE` | `only-on-failure` captures failed UI actions and assertions | `on-expect` also captures passing UI assertions. `always-on` also captures passing UI action methods. |
+| `SCREENSHOT_AREA` | `viewport` | `full-page` |
+| `SCREENSHOT_ANNOTATED` | `true` adds captions and available highlights to failures | `false` keeps all images plain |
+
+Step images appear in the existing action or verification step after the action or assertion settles.
+Playwright also attaches its end-of-test failure screenshot when available.
+Captures above 16 megapixels use the original PNG to bound memory use. An exhausted
+test deadline can leave only the native failure image.
+
+**Existing projects** should merge the starter’s reporting settings, Playwright config and
+`Expects.ts`. Copy `UiScreenshot.ts`, `ScreenshotImage.ts` and `ScreenshotReporter.ts` into
+`src/utils/` and install the starter versions of `@napi-rs/canvas`, `pngjs` and `@types/pngjs`.
+Resolve `metadata.screenshots` after dotenv loads, set the native screenshot area, and register
+`ScreenshotReporter.ts` first. Wrap page actions in `uiActionStep(this.page, title, body)`.
+Pass `{target: locator}` as the fourth argument for an action with a single known target.
+Validation methods continue to call the assertion wrappers inside their existing Allure step.
+
 ## Normal consumer reports and upgrades
 
 The starter's `src/utils/AllureReport.ts` extends the official reporter, preserving

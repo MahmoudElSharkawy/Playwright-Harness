@@ -1,7 +1,7 @@
 import {spawn, spawnSync} from 'node:child_process';
 import {createRequire} from 'node:module';
 import {randomUUID} from 'node:crypto';
-import {readFileSync, writeFileSync, mkdirSync} from 'node:fs';
+import {existsSync, readFileSync, writeFileSync, mkdirSync} from 'node:fs';
 import {join, dirname} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {data, fingerprint, requireThat, integer, frozen} from '../execution-core/data.mjs';
@@ -121,7 +121,10 @@ export async function verifyGeneration(roots, sourceId, {timeoutMs = 120000, all
         record.reporting = {status: 'STARTED', directory: captureDirectory}; save(state);
       }
       const executionArgs = [...shared, '--test-list', testList];
-      if (allure) executionArgs[executionArgs.indexOf('--reporter') + 1] = reportingReporter;
+      const screenshotReporter = join(roots.projectRoot, 'src/utils/ScreenshotReporter.ts');
+      const reporters = [allure ? reportingReporter : reporter];
+      if (existsSync(screenshotReporter)) reporters.unshift(screenshotReporter);
+      executionArgs[executionArgs.indexOf('--reporter') + 1] = reporters.join(',');
       const execution = await command(roots, native.cli, executionArgs, {...env, HARNESS_GENERATION_RECEIPT: runReceipt,
         HARNESS_ALLURE_DIRECTORY: allure ? captureDirectory : ''}, timeoutMs);
       const report = data(readJson(runReceipt));

@@ -539,6 +539,14 @@
       "integrity": "sha512-zY+5tKxXdhGh1PYI0ac+7juvEu4OI6vWtVVoj5i2m42jxAY1U+zHGt6QCyOFwykdP62sM3MJ9stoYYUw5aCWew=="
     },
     {
+      "path": "node_modules/@types/pngjs",
+      "version": "6.0.5",
+      "license": "MIT",
+      "optional": false,
+      "resolved": "https://registry.npmjs.org/@types/pngjs/-/pngjs-6.0.5.tgz",
+      "integrity": "sha512-0k5eKfrA83JOZPppLtS2C7OUtyNAl2wKNxfyYl9Q5g9lPkgBl/9hNyAu6HuEH2J4XmIv2znEpkDd0SaZVxW6iQ=="
+    },
+    {
       "path": "node_modules/@types/readable-stream",
       "version": "4.0.25",
       "license": "MIT",
@@ -1881,6 +1889,14 @@
       "optional": false,
       "resolved": "https://registry.npmjs.org/playwright-core/-/playwright-core-1.63.0.tgz",
       "integrity": "sha512-rYCsBF/M5HjUch52bbtVONEFjv6Xu8sm8h72dNlR5bzIE1fvC/bxgspzkjSfU+MweEMmPM8KJebG6nnyxo5mCg=="
+    },
+    {
+      "path": "node_modules/pngjs",
+      "version": "7.0.0",
+      "license": "MIT",
+      "optional": false,
+      "resolved": "https://registry.npmjs.org/pngjs/-/pngjs-7.0.0.tgz",
+      "integrity": "sha512-LKWqWJRhstyYo9pGvgor/ivk2w94eSjE3RGVuzLGlr3NmD8bf7RcYGze1mNdEHRP6TRP6rMuDHk5t44hnTRyow=="
     },
     {
       "path": "node_modules/powershell-utils",

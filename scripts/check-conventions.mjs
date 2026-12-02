@@ -294,7 +294,7 @@ const RULES = [
     } },
   { id: 'secret-in-title', dirs: ['pages', 'apis', 'dbs'], severity: 'warn',
     why: 'credentials and account identifiers never surface in an Allure step title (iron law 7; action-methods §3) — this title interpolates a credential-named identifier; keep the title value-free (call-site provenance is reviewer judgment)',
-    check: grepRule(/\bstep\s*\(\s*`[^`]*\$\{[^}]*\b(tenant|user(?:name)?|password|iqama|email|otp|captcha|token|secret)\b[^}]*\}[^`]*`/i) },
+    check: grepRule(/(?:\bstep\s*\(|\buiActionStep\s*\(\s*[^,]+,)\s*`[^`]*\$\{[^}]*\b(tenant|user(?:name)?|password|iqama|email|otp|captcha|token|secret)\b[^}]*\}[^`]*`/i) },
   { id: 'timeout-literal-in-pages', dirs: ['pages'], severity: 'warn',
     why: 'timeouts above the default come from the named tiers in src/config/timeouts.ts (SLOW_SURFACE_MS …), never a numeric literal (2026-09-08 timeout policy; ledger class timeout-literal-in-pages)',
     check: (file, text) => {

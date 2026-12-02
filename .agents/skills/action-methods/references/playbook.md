@@ -23,6 +23,8 @@ Direct page entry uses public async `navigate()` under
 
 ## 2. Wrap the entire body in exactly one Allure step
 
+For UI screenshot reporting, wrap each page action in `uiActionStep(this.page, title, body)` from `src/utils/UiScreenshot`. It owns the single Allure step and preserves the return value. Supply `{target: locator}` as a fourth argument only for a known target. Keep validation screenshots inside the existing assertion wrappers.
+
 Iron law §4.6: every action method opens exactly ONE Allure step of its own,
 with a business-readable title. The step opens as the first statement and
 closes as the last. Lifecycle cleanup may return before its step when there is no

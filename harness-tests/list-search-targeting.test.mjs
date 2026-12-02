@@ -18,6 +18,8 @@ test('search-first POM preserves exact identities, observed scope and pagination
   symlinkSync(join(roots.packageRoot, 'examples/node_modules'), join(root, 'node_modules'), process.platform === 'win32' ? 'junction' : 'dir');
   const facade = join(root, 'src/utils/Expects.ts'); mkdirSync(dirname(facade), {recursive: true});
   cpSync(join(roots.packageRoot, 'examples/src/utils/Expects.ts'), facade);
+  for (const file of ['utils/UiScreenshot.ts', 'utils/ScreenshotImage.ts', 'config/reporting.ts'])
+    cpSync(join(roots.packageRoot, 'examples/src', file), join(root, 'src', file));
   cpSync(join(roots.packageRoot, 'examples/src/utils/Logger.ts'), join(root, 'src/utils/Logger.ts'));
   cpSync(join(roots.packageRoot, 'examples/src/config/logging.ts'), join(root, 'src/config/logging.ts'));
   writeFileSync(join(root, 'package.json'), '{"type":"module"}');

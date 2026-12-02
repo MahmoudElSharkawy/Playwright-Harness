@@ -1,5 +1,6 @@
 import { expect, type Locator, type Page } from '@playwright/test';
 import { infoEnabled, loggingDefaults } from '../config/logging.js';
+import { captureUi } from './UiScreenshot.js';
 import { Logger } from './Logger.js';
 
 /**
@@ -80,14 +81,21 @@ function runAssertion(title: string, check: (title: string) => void): void {
   logAssertion(title, true);
 }
 
-async function runAsyncAssertion(title: string, check: (title: string) => Promise<void>): Promise<void> {
+async function runAsyncAssertion(receiver: Locator | Page, title: string, check: (title: string) => Promise<void>, collection = false): Promise<void> {
+  const target = 'page' in receiver ? receiver : undefined;
+  const subject = target ? title.split(' →')[0] : 'Check the page URL';
   try {
     await check(title);
   } catch (error) {
+    // Native polling may finish just before the overall deadline. Preserve its error
+    // when Playwright already reports an exhausted test budget.
+    const testTimedOut = error instanceof Error && /(?:^|\n)\s*(?:- )?Test timeout of \d+ms exceeded\b/.test(error.message);
+    if (!testTimedOut) await captureUi('Assertion', subject, receiver, true, target, collection);
     logAssertion(title, false);
     throw error;
   }
   logAssertion(title, true);
+  await captureUi('Assertion', subject, receiver, false);
 }
 
 ///// Value assertions (synchronous — subject is an already-resolved value)
@@ -182,7 +190,7 @@ export async function expectToHaveText(
   expected: string | RegExp | (string | RegExp)[],
   options?: TextOptions,
 ): Promise<void> {
-  await runAsyncAssertion(`Expect ${subject} to have text ${fmt(expected)} →`, title => expect(locator, title).toHaveText(expected, options));
+  await runAsyncAssertion(locator, `Expect ${subject} to have text ${fmt(expected)} →`, title => expect(locator, title).toHaveText(expected, options), Array.isArray(expected));
 }
 
 /** Auto-retrying contains-text assertion (composite elements only — validation-methods §5) — `Expect <subject> to contain text <expected> → …`. */
@@ -192,7 +200,7 @@ export async function expectToContainText(
   expected: string | RegExp | (string | RegExp)[],
   options?: TextOptions,
 ): Promise<void> {
-  await runAsyncAssertion(`Expect ${subject} to contain text ${fmt(expected)} →`, title => expect(locator, title).toContainText(expected, options));
+  await runAsyncAssertion(locator, `Expect ${subject} to contain text ${fmt(expected)} →`, title => expect(locator, title).toContainText(expected, options), Array.isArray(expected));
 }
 
 /** Auto-retrying input-value assertion — `Expect <subject> to have value <expected> → …`. */
@@ -202,7 +210,7 @@ export async function expectToHaveValue(
   expected: string | RegExp,
   options?: RetryOptions,
 ): Promise<void> {
-  await runAsyncAssertion(`Expect ${subject} to have value ${fmt(expected)} →`, title => expect(locator, title).toHaveValue(expected, options));
+  await runAsyncAssertion(locator, `Expect ${subject} to have value ${fmt(expected)} →`, title => expect(locator, title).toHaveValue(expected, options));
 }
 
 /** Auto-retrying count assertion — `Expect <subject> to show <expected> <unit>(s) → …`; `unit` defaults to "item". */
@@ -213,7 +221,7 @@ export async function expectToHaveCount(
   unit: string = 'item',
   options?: RetryOptions,
 ): Promise<void> {
-  await runAsyncAssertion(`Expect ${subject} to show ${expected} ${unit}(s) →`, title => expect(locator, title).toHaveCount(expected, options));
+  await runAsyncAssertion(locator, `Expect ${subject} to show ${expected} ${unit}(s) →`, title => expect(locator, title).toHaveCount(expected, options), true);
 }
 
 /**
@@ -231,13 +239,13 @@ export async function expectToHaveMatchingCount(
   options?: RetryOptions,
 ): Promise<void> {
   const title = `Expect ${subject} to show as many ${unit}(s) as the reference set → ${locator.toString()} (reference: ${referenceLocator.toString()})`;
-  await runAsyncAssertion(title, message => expect.poll(
+  await runAsyncAssertion(locator, title, message => expect.poll(
     async () => {
       const [actual, expected] = await Promise.all([locator.count(), referenceLocator.count()]);
       return actual === expected ? true : `${actual} of ${expected}`;
     },
     { message, ...options },
-  ).toBe(true));
+  ).toBe(true), true);
 }
 
 /** Auto-retrying negated count assertion — `Expect <subject> not to show <unexpected> <unit>(s) → …`. */
@@ -248,7 +256,7 @@ export async function expectNotToHaveCount(
   unit: string = 'item',
   options?: RetryOptions,
 ): Promise<void> {
-  await runAsyncAssertion(`Expect ${subject} not to show ${unexpected} ${unit}(s) →`, title => expect(locator, title).not.toHaveCount(unexpected, options));
+  await runAsyncAssertion(locator, `Expect ${subject} not to show ${unexpected} ${unit}(s) →`, title => expect(locator, title).not.toHaveCount(unexpected, options), true);
 }
 
 /** Auto-retrying attribute assertion — `Expect <subject> to have <name> = <value> → …`. */
@@ -259,7 +267,7 @@ export async function expectToHaveAttribute(
   value: string | RegExp,
   options?: RetryOptions,
 ): Promise<void> {
-  await runAsyncAssertion(`Expect ${subject} to have ${name} = ${fmt(value)} →`, title => expect(locator, title).toHaveAttribute(name, value, options));
+  await runAsyncAssertion(locator, `Expect ${subject} to have ${name} = ${fmt(value)} →`, title => expect(locator, title).toHaveAttribute(name, value, options));
 }
 
 /** Auto-retrying CSS-property assertion — `Expect <subject> to have css <property> = <value> → …`. */
@@ -270,37 +278,37 @@ export async function expectToHaveCSS(
   value: string | RegExp,
   options?: RetryOptions,
 ): Promise<void> {
-  await runAsyncAssertion(`Expect ${subject} to have css ${property} = ${fmt(value)} →`, title => expect(locator, title).toHaveCSS(property, value, options));
+  await runAsyncAssertion(locator, `Expect ${subject} to have css ${property} = ${fmt(value)} →`, title => expect(locator, title).toHaveCSS(property, value, options));
 }
 
 /** Auto-retrying visibility assertion — `Expect <subject> to be visible → …`. */
 export async function expectToBeVisible(subject: string, locator: Locator, options?: RetryOptions): Promise<void> {
-  await runAsyncAssertion(`Expect ${subject} to be visible →`, title => expect(locator, title).toBeVisible(options));
+  await runAsyncAssertion(locator, `Expect ${subject} to be visible →`, title => expect(locator, title).toBeVisible(options));
 }
 
 /** Auto-retrying hidden-state assertion — `Expect <subject> to be hidden → …`. */
 export async function expectToBeHidden(subject: string, locator: Locator, options?: RetryOptions): Promise<void> {
-  await runAsyncAssertion(`Expect ${subject} to be hidden →`, title => expect(locator, title).toBeHidden(options));
+  await runAsyncAssertion(locator, `Expect ${subject} to be hidden →`, title => expect(locator, title).toBeHidden(options));
 }
 
 /** Auto-retrying enabled-state assertion — `Expect <subject> to be enabled → …`. */
 export async function expectToBeEnabled(subject: string, locator: Locator, options?: RetryOptions): Promise<void> {
-  await runAsyncAssertion(`Expect ${subject} to be enabled →`, title => expect(locator, title).toBeEnabled(options));
+  await runAsyncAssertion(locator, `Expect ${subject} to be enabled →`, title => expect(locator, title).toBeEnabled(options));
 }
 
 /** Auto-retrying disabled-state assertion — `Expect <subject> to be disabled → …`. */
 export async function expectToBeDisabled(subject: string, locator: Locator, options?: RetryOptions): Promise<void> {
-  await runAsyncAssertion(`Expect ${subject} to be disabled →`, title => expect(locator, title).toBeDisabled(options));
+  await runAsyncAssertion(locator, `Expect ${subject} to be disabled →`, title => expect(locator, title).toBeDisabled(options));
 }
 
 /** Auto-retrying negated checked-state assertion — `Expect <subject> not to be checked → …` (negation stated here: the message discards Playwright's `not` marker). */
 export async function expectNotToBeChecked(subject: string, locator: Locator, options?: RetryOptions): Promise<void> {
-  await runAsyncAssertion(`Expect ${subject} not to be checked →`, title => expect(locator, title).not.toBeChecked(options));
+  await runAsyncAssertion(locator, `Expect ${subject} not to be checked →`, title => expect(locator, title).not.toBeChecked(options));
 }
 
 /** Auto-retrying negated editable-state assertion — `Expect <subject> not to be editable → …` (negation stated here: the message discards Playwright's `not` marker). Fails for either a `disabled` or a `readonly` element, so it proves "read-only/non-editable" without assuming which attribute the app uses. */
 export async function expectNotToBeEditable(subject: string, locator: Locator, options?: RetryOptions): Promise<void> {
-  await runAsyncAssertion(`Expect ${subject} not to be editable →`, title => expect(locator, title).not.toBeEditable(options));
+  await runAsyncAssertion(locator, `Expect ${subject} not to be editable →`, title => expect(locator, title).not.toBeEditable(options));
 }
 
 ///// Secret-valued assertions (the expected value is a credential — asserted for real, never rendered in any title; iron law 7)
@@ -312,7 +320,7 @@ export async function expectToContainSecretText(
   secretValue: string | RegExp,
   options?: TextOptions,
 ): Promise<void> {
-  await runAsyncAssertion(`Expect ${subject} to contain the confidential expected text →`, title => expect(locator, title).toContainText(secretValue, options));
+  await runAsyncAssertion(locator, `Expect ${subject} to contain the confidential expected text →`, title => expect(locator, title).toContainText(secretValue, options));
 }
 
 /** Auto-retrying input-value assertion whose expected value is confidential — titled `Expect <subject> to have the confidential expected value → …`; the matcher still receives and asserts the real value. */
@@ -322,10 +330,10 @@ export async function expectToHaveSecretValue(
   secretValue: string | RegExp,
   options?: RetryOptions,
 ): Promise<void> {
-  await runAsyncAssertion(`Expect ${subject} to have the confidential expected value →`, title => expect(locator, title).toHaveValue(secretValue, options));
+  await runAsyncAssertion(locator, `Expect ${subject} to have the confidential expected value →`, title => expect(locator, title).toHaveValue(secretValue, options));
 }
 
 /** Auto-retrying page-URL assertion (arrival checks pass the page class's own `url` field) — `Expect the page URL to be <expected>`. */
 export async function expectToHaveURL(page: Page, expected: string | RegExp, options?: RetryOptions): Promise<void> {
-  await runAsyncAssertion(`Expect the page URL to be ${fmt(expected)}`, title => expect(page, title).toHaveURL(expected, options));
+  await runAsyncAssertion(page, `Expect the page URL to be ${fmt(expected)}`, title => expect(page, title).toHaveURL(expected, options));
 }

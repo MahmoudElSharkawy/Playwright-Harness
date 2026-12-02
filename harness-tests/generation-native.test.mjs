@@ -290,11 +290,11 @@ if (process.env.HARNESS_ALLURE_LOCATOR_PROOF === '1') for (const fails of [false
         await test.info().attach('Synthetic locator attachment',{body:'unchanged',contentType:'text/plain'});
         ${fails ? "await checks.expectToHaveText('the message',message,'Wrong',{timeout:100});" : ''}
       });});`;
-    const files = Object.fromEntries(['src/utils/Expects.ts', 'src/utils/AllureReport.ts', 'src/utils/Logger.ts', 'src/config/logging.ts', 'src/config/reporting.ts', 'allurerc.json']
+    const files = Object.fromEntries(['src/utils/Expects.ts', 'src/utils/UiScreenshot.ts', 'src/utils/ScreenshotImage.ts', 'src/utils/ScreenshotReporter.ts', 'src/utils/AllureReport.ts', 'src/utils/Logger.ts', 'src/config/logging.ts', 'src/config/reporting.ts', 'allurerc.json']
       .map(file => [file, readFileSync(join(packageRoot, 'examples', file), 'utf8')]));
     const f = await nativeFixture(t, body, '', false, {files, fixtures: '{page}', packageType: 'commonjs',
       imports: "import * as allure from 'allure-js-commons';import * as checks from '../src/utils/Expects';",
-      config: `export default {testDir:'./tests',workers:1,retries:0,projects:[{name:'native'}],use:{channel:process.env.HARNESS_BROWSER_CHANNEL},reporter:[['list'],['./src/utils/AllureReport.ts',{resultsDir:'allure-results',links:${JSON.stringify(linkTemplates)}}]]};`,
+      config: `export default {testDir:'./tests',workers:1,retries:0,metadata:{screenshots:{mode:'only-on-failure',area:'viewport',annotated:true}},projects:[{name:'native',metadata:{team:'orders'}}],use:{channel:process.env.HARNESS_BROWSER_CHANNEL,screenshot:'only-on-failure'},reporter:[['./src/utils/ScreenshotReporter.ts'],['list'],['./src/utils/AllureReport.ts',{resultsDir:'allure-results',links:${JSON.stringify(linkTemplates)}}]]};`,
     });
     const normal = spawnSync(process.execPath, [join(packageRoot, 'examples/node_modules/playwright/cli.js'), 'test', '--config', f.input.config, '--grep', 'adds'],
       {cwd: f.roots.projectRoot, env: {...process.env, AUTO_ALLURE_OPEN: 'false', ALLURE_HISTORY: 'false'}, encoding: 'utf8', windowsHide: true, timeout: 90000});
@@ -316,6 +316,12 @@ if (process.env.HARNESS_ALLURE_LOCATOR_PROOF === '1') for (const fails of [false
       if (fails) {
         const failed = steps.find(step => step.name === "Expect the message to have text \"Wrong\" → locator('#message')");
         assert(failed); assert.equal(failed.status, 'failed'); assert.match(failed.statusDetails.message, /Wrong/);
+        const images = [result, ...steps].flatMap(step => step.attachments ?? []).filter(a => a.type === 'image/png');
+        assert.equal(images.length, 2);
+        for (const image of images) {
+          const png = readFileSync(join(f.roots.projectRoot, directory, image.source));
+          assert(png.readUInt32BE(20) > 720, 'Both immediate and end-of-test PNGs include a caption.');
+        }
       }
       const business = result.steps.find(step => step.name === 'Business locator checks');
       assert(business.steps.some(step => step.name === 'Technical locator checks'));

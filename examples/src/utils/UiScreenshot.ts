@@ -1,0 +1,91 @@
+import { test, type Locator, type Page } from '@playwright/test';
+import { step } from 'allure-js-commons';
+import type { ScreenshotSettings } from '../config/reporting.js';
+import { annotateScreenshot, type Box } from './ScreenshotImage.js';
+
+type Targets = {boxes: Box[]; visible: number};
+
+/** Intersection rectangles account for scroll containers and frame clipping. Use only stable, visible boxes. */
+async function visibleTargets(locator: Locator, fullPage: boolean, collection: boolean): Promise<Targets | undefined> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      locator.evaluateAll(async (elements, options) => {
+        if (!elements.length) return {boxes: [], visible: 0};
+        if (!options.collection && elements.length !== 1) return undefined;
+        let frame: Window = window;
+        let x = 0, y = 0;
+        while (frame !== frame.top) {
+          const host = frame.frameElement as HTMLElement | null;
+          if (!host) return undefined;
+          const rect = host.getBoundingClientRect();
+          const style = frame.parent.getComputedStyle(host);
+          // Scaled or rotated frames require a transform we cannot infer from the bounding rectangle.
+          if (rect.width !== host.offsetWidth || rect.height !== host.offsetHeight ||
+              style.transform !== 'none') return undefined;
+          x += rect.left + host.clientLeft + parseFloat(style.paddingLeft);
+          y += rect.top + host.clientTop + parseFloat(style.paddingTop);
+          frame = frame.parent;
+        }
+        if (options.fullPage) { x += frame.scrollX; y += frame.scrollY; }
+        return new Promise<Targets | undefined>(done => {
+          const observer = new IntersectionObserver(entries => {
+            clearTimeout(timeout);
+            observer.disconnect();
+            const boxes: Box[] = [];
+            let visible = 0;
+            for (const entry of entries) {
+              const r = entry.intersectionRect;
+              if (!r.width || !r.height || !entry.target.checkVisibility({opacityProperty: true, visibilityProperty: true})) continue;
+              visible++;
+              if (boxes.length < 10) boxes.push({x: r.x + x, y: r.y + y, width: r.width, height: r.height});
+            }
+            done({boxes, visible});
+          });
+          const timeout = setTimeout(() => { observer.disconnect(); done(undefined); }, 250);
+          for (const element of elements) observer.observe(element);
+        });
+      }, {fullPage, collection}),
+      new Promise<undefined>(done => { timer = setTimeout(() => done(undefined), 350); }),
+    ]);
+  } catch { return undefined; }
+  finally { clearTimeout(timer); }
+}
+
+export async function captureUi(kind: 'Action' | 'Assertion', title: string, receiver: Page | Locator,
+  failed: boolean, target?: Locator, collection = false): Promise<void> {
+  try {
+    const info = test.info();
+    const settings: ScreenshotSettings | undefined = info.project.metadata.screenshots ?? info.config.metadata.screenshots;
+    if (!settings || (!failed && (settings.mode === 'only-on-failure' || (kind === 'Action' && settings.mode === 'on-expect')))) return;
+    const page = 'page' in receiver ? receiver.page() : receiver;
+    if (page.isClosed()) return;
+    const fullPage = settings.area === 'full-page';
+    const highlight = failed && settings.annotated && target;
+    const before = highlight ? await visibleTargets(highlight, fullPage, collection) : undefined;
+    let bytes = await page.screenshot({fullPage, scale: 'css', timeout: 5000});
+    if (failed && settings.annotated) {
+      const after = before?.boxes.length && highlight ? await visibleTargets(highlight, fullPage, collection) : undefined;
+      const stable = after && JSON.stringify(before) === JSON.stringify(after) ? after : undefined;
+      const label = kind === 'Action' ? 'Action failed' : 'Check failed';
+      let detail = '';
+      if (!stable?.boxes.length) detail = target ? 'Target could not be reliably highlighted. ' : 'No specific element to highlight. ';
+      else if (stable.visible > 10) detail = 'Showing 10 of ' + stable.visible + ' visible matches. ';
+      const caption = label + ' · ' + detail + title;
+      try { bytes = annotateScreenshot(bytes, caption, info.config.configFile, stable?.boxes, label); }
+      catch { /* Attach the original PNG. */ }
+    }
+    await info.attach(kind + (failed ? ' failed' : ' passed') + ' — ' + title, {body: bytes, contentType: 'image/png'});
+  } catch { /* Evidence is best effort, including after a page closes. */ }
+}
+
+/** A single business action step, including its return value and screenshot. */
+export async function uiActionStep<T>(page: Page, title: string, body: () => Promise<T>, options?: {target?: Locator}): Promise<T> {
+  return step(title, async () => {
+    let result: T;
+    try { result = await body(); }
+    catch (error) { await captureUi('Action', title, page, true, options?.target); throw error; }
+    await captureUi('Action', title, page, false);
+    return result;
+  });
+}
