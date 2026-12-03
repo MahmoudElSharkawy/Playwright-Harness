@@ -9,7 +9,10 @@ const tokens = new RegExp([
   String.raw`<\/?([a-z][\w:-]*)${attributes}>`
 ].join('|'), 'gi');
 const plainParagraph = /^<p>[^<]*<\/p>$/;
-const opaqueTags = new Set(['pre', 'code', 'svg', 'math']);
+const foreignRoots = new Set(['svg', 'math']);
+// A slash attached to an unquoted attribute value belongs to that value.
+const unquotedValueWithSlash = /\s[^\s=<>/"']+\s*=\s*[^\s<>"']*\/>$/;
+const opaqueTags = new Set(['pre', 'code', ...foreignRoots]);
 const voidTags = new Set(['area', 'base', 'br', 'col', 'embed', 'hr', 'img', 'input', 'link', 'meta', 'param', 'source', 'track', 'wbr']);
 
 export function plainHtmlParagraphs(html) {
@@ -17,14 +20,15 @@ export function plainHtmlParagraphs(html) {
   for (const {0: text, 2: tag, index: start} of html.matchAll(tokens)) {
     const parent = containers.at(-1);
     if (plainParagraph.test(text)) {
-      if (!parent?.opaque) paragraphs.push({text, start, preserveSpace: parent?.preserveSpace});
+      if (!parent?.opaque) paragraphs.push({text, start, quoted: parent?.quoted, preserveSpace: parent?.preserveSpace});
     } else if (tag) {
       const name = tag.toLowerCase();
+      const selfClosingForeign = foreignRoots.has(name) && text.endsWith('/>') && !unquotedValueWithSlash.test(text);
       if (text.startsWith('</')) {
         const index = containers.findLastIndex(container => container.name === name);
         if (index !== -1) containers.length = index;
-      } else if (!voidTags.has(name)) {
-        containers.push({name, opaque: parent?.opaque || opaqueTags.has(name),
+      } else if (!voidTags.has(name) && !selfClosingForeign) {
+        containers.push({name, opaque: parent?.opaque || opaqueTags.has(name), quoted: parent?.quoted || name === 'blockquote',
           preserveSpace: parent?.preserveSpace || /\s(?:style|class)\s*=/i.test(text)});
       }
     }

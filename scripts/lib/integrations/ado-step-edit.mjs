@@ -98,7 +98,7 @@ export function sameStepsXml(expected, actual) {
   // Retain the entire XML, including step IDs, types, order and rich content.
   const key = xml => xml.replace(/<[^>]+>|[^<]+/g, token => {
     if (token.startsWith('<')) return token === '<description />' ? '<description/>' : token;
-    return token.replaceAll('&apos;', "'");
+    return token.replace(/&(?:apos|#0*39|#x0*27);/g, "'");
   });
   if (key(expected) !== key(actual)) return false;
   try {editableSteps(actual); return true;} catch {return false;}

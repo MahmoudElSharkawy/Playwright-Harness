@@ -95,9 +95,9 @@ function steps(row, preparation, old) {
 }
 const coverageMarker = (storyId, closing = false) => `<!-- ${closing ? '/' : ''}pom-harness:coverage:story-${storyId} -->`;
 function coverageParagraphs(html) {
-  return plainHtmlParagraphs(html).flatMap(({text, start}) => {
+  return plainHtmlParagraphs(html).flatMap(({text, start, quoted}) => {
     const storyId = /^<p>Coverage reference: Story (\d+) — [^<]*\. *<\/p>$/.exec(text)?.[1];
-    return storyId ? [{storyId, start, end: start + text.length}] : [];
+    return storyId ? [{storyId, start, end: start + text.length, quoted}] : [];
   });
 }
 
@@ -118,7 +118,7 @@ function description(row, storyId, old) {
   const start = before.indexOf(begin), stop = before.indexOf(end);
   requireThat((start === -1) === (stop === -1) && (start === -1 || stop > start && before.indexOf(begin, start + begin.length) === -1 && before.indexOf(end, stop + end.length) === -1), 'Existing coverage block is malformed or duplicated; review before editing.');
   const markerless = coverageParagraphs(before).filter(paragraph =>
-    paragraph.storyId === String(storyId) && (start === -1 || paragraph.start < start || paragraph.end > stop));
+    !paragraph.quoted && paragraph.storyId === String(storyId) && (start === -1 || paragraph.start < start || paragraph.end > stop));
   requireThat(markerless.length <= (start === -1 ? 1 : 0), 'Existing coverage block is duplicated; review before editing.');
   if (start !== -1) return before.slice(0, start) + block + before.slice(stop + end.length);
   if (!markerless.length) return before + block;

@@ -43,6 +43,30 @@ test('Azure formatting changes preserve one batch approval, recovery and one cov
     surrounding + '<p>Coverage reference: Story 200 — AC-1: Successful sign-in. </p>' + otherCoverage);
 });
 
+test('markerless coverage updates preserve quoted descriptions and resume after self-closing foreign tags', async t => {
+  const quote = '<blockquote><div><p>Coverage reference: Story 200 — Keep this quotation.</p></div></blockquote>';
+  const foreign = '<svg data-path=/images/><foreignObject><p>Coverage reference: Story 200 — Keep this embedded text.</p></foreignObject></svg>';
+  const old = '<p>Coverage reference: Story 200 — Outdated coverage. </p>';
+  const updated = '<p>Coverage reference: Story 200 — AC-1: Successful sign-in.</p>';
+  for (const [name, surrounding, previous] of [
+    ['quote without prior coverage', quote, ''],
+    ['quote with prior coverage', quote, old],
+    ['prior coverage after SVG and MathML', '<svg width="1"/><math />', old],
+    ['prior coverage after SVG with an unquoted attribute ending in a slash', foreign, old]
+  ]) {
+    await t.test(name, async t => {
+      const f = await adoDesignFixture(t, {}, {existingFields: {'System.Description': surrounding + previous}});
+      f.control.normalizations['System.Description'] = html => html.replace(/<!-- \/?pom-harness:coverage:story-\d+ -->/g, '');
+      const options = {client: f.client, selected: ['101']};
+      const preview = await previewDesign(f.roots, 'login', options);
+      const published = await publishDesign(f.roots, 'login', {...options, approval: preview.fingerprint});
+      assert.equal(published.mode, 'completed');
+      assert.equal(f.control.writes, 1);
+      assert.equal(f.state.items.get(101).fields['System.Description'], surrounding + updated);
+    });
+  }
+});
+
 test('required managed metadata reaches validate-only and existing custom fields retain false zero and allowed empty', async t => {
   const f = await adoDesignFixture(t);
   extraField(f, 'Custom.Required', 'string', {alwaysRequired: true}); extraField(f, 'Custom.Enabled', 'boolean'); extraField(f, 'Custom.Count', 'integer'); extraField(f, 'Custom.Empty', 'string', {alwaysRequired: true, allowedValues: ['']});
