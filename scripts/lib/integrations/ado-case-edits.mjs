@@ -2,7 +2,7 @@ import {createHash} from 'node:crypto';
 import {keys} from '../project-config.mjs';
 import {adoId, requireValue} from './config.mjs';
 import {adoTestCaseType} from './ado-source.mjs';
-import {editStepsXml, editableSteps} from './ado-step-edit.mjs';
+import {editStepsXml, editableSteps, sameStepsXml} from './ado-step-edit.mjs';
 import {parameterizedText} from './ado-steps.mjs';
 import {AdoError} from './ado-client.mjs';
 
@@ -79,7 +79,8 @@ export async function editAdoCases(client, workItem, {input, execute = false, ap
       dispatched = true;
       await delivery.write('edit-case', `wit/workitems/${update.id}?api-version=7.1`, [{op: 'test', path: '/rev', value: update.item.rev}, ...update.ops], {patch: true});
       const after = await workItem(update.id);
-      requireValue(after.rev === update.item.rev + 1 && Object.entries(update.after).every(([name, value]) => after.fields[fieldNames[name]] === value), 'Case edit readback did not verify the exact requested content and revision.');
+      requireValue(after.rev === update.item.rev + 1 && Object.entries(update.after).every(([name, value]) =>
+        name === 'stepsXml' ? sameStepsXml(value, after.fields[fieldNames[name]]) : after.fields[fieldNames[name]] === value), 'Case edit readback did not verify the requested content and revision.');
       delivery.verified({workItemId: update.id, revision: after.rev});
       outcome.status = 'completed'; outcome.updatedRevision = after.rev;
     } catch (error) {

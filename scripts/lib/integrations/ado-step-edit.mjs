@@ -92,6 +92,18 @@ export function editableSteps(xml, fields = {}) {
   return {root, rows, last};
 }
 
+export function sameStepsXml(expected, actual) {
+  if (expected === actual) return true;
+  if (typeof expected !== 'string' || typeof actual !== 'string') return false;
+  // Retain the entire XML, including step IDs, types, order and rich content.
+  const key = xml => xml.replace(/<[^>]+>|[^<]+/g, token => {
+    if (token.startsWith('<')) return token === '<description />' ? '<description/>' : token;
+    return token.replaceAll('&apos;', "'");
+  });
+  if (key(expected) !== key(actual)) return false;
+  try {editableSteps(actual); return true;} catch {return false;}
+}
+
 export function editStepsXml(xml, fields, desired, removed = []) {
   requireValue(Array.isArray(desired) && desired.length > 0 && desired.length <= 1000 && Array.isArray(removed) && removed.length <= 1000, 'Supply 1–1000 ordered steps and bounded explicit removals.');
   const source = editableSteps(xml, fields), byId = new Map(source.rows.map(row => [row.id, row]));
