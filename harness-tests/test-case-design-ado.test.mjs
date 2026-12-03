@@ -16,7 +16,8 @@ const confirmation = (approval, adoId = 800) => ({approval, caseId: 'NEW-01', ad
 const extraField = (f, referenceName, type = 'string', options = {}) => f.control.fields.push({referenceName, name: referenceName, type, readOnly: false, ...options});
 
 test('Azure formatting changes preserve one batch approval, recovery and one coverage paragraph', async t => {
-  const surrounding = '<pre><span title="literal </pre>"></span><p>Coverage reference: Story 200 — Keep this example. </p></pre><p>Keep this description.</p>';
+  const surrounding = '<pre><span title="literal </pre>"></span><p>Coverage reference: Story 200 — Keep this example. </p></pre>'
+    + '<svg><![CDATA[</svg><p>Coverage reference: Story 200 — Keep this literal. </p>]]></svg><p>Keep this description.</p>';
   const otherCoverage = '<p>Coverage reference: Story 201 — Keep other coverage.</p>';
   const f = await adoDesignFixture(t, {}, {existingFields: {
     'System.Description': surrounding + '<p>Coverage reference: Story 200 — Outdated coverage. </p>' + otherCoverage

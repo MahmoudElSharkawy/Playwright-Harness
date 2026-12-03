@@ -347,7 +347,8 @@ test('ADO formatting comparison preserves spacing in styled and preformatted mar
   const pre = '<pre><span title="literal </pre>"></span><p>value </p></pre>';
   const styled = '<div style="white-space&#58; pre"><p>value </p></div>';
   const literal = '<a title="<p>value </p>">literal</a>';
-  for (const html of [pre, styled, literal]) {
+  const foreign = '<svg><![CDATA[</svg><p>value </p>]]></svg>';
+  for (const html of [pre, styled, literal, foreign]) {
     assert.equal(normalizeParagraphSpacing(html + '<p>ordinary </p>'), html + '<p>ordinary</p>');
   }
 });

@@ -1,5 +1,13 @@
-// Consume whole tags and comments so quoted markup does not end a container.
-const tokens = /<!--[\s\S]*?(?:-->|$)|<plaintext(?=[\s/>])[\s\S]*|<(script|style|textarea|title|xmp|iframe|noembed|noframes|noscript)(?=[\s/>])(?:"[^"]*"|'[^']*'|[^"'<>])*?>[\s\S]*?(?:<\/\1\s*>|$)|<p>[^<]*<\/p>|<\/?([a-z][\w:-]*)(?:"[^"]*"|'[^']*'|[^"'<>])*>/gi;
+// Consume whole tags and opaque sections so literal markup cannot end a container.
+const attributes = String.raw`(?:"[^"]*"|'[^']*'|[^"'<>])*`;
+const tokens = new RegExp([
+  String.raw`<!--[\s\S]*?(?:-->|$)`,
+  String.raw`<!\[CDATA\[[\s\S]*?(?:\]\]>|$)`,
+  String.raw`<plaintext(?=[\s/>])[\s\S]*`,
+  String.raw`<(script|style|textarea|title|xmp|iframe|noembed|noframes|noscript)(?=[\s/>])${attributes}>[\s\S]*?(?:<\/\1\s*>|$)`,
+  String.raw`<p>[^<]*<\/p>`,
+  String.raw`<\/?([a-z][\w:-]*)${attributes}>`
+].join('|'), 'gi');
 const plainParagraph = /^<p>[^<]*<\/p>$/;
 const opaqueTags = new Set(['pre', 'code', 'svg', 'math']);
 const voidTags = new Set(['area', 'base', 'br', 'col', 'embed', 'hr', 'img', 'input', 'link', 'meta', 'param', 'source', 'track', 'wbr']);

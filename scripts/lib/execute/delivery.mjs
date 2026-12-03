@@ -132,7 +132,7 @@ async function verifyBug(client, operation, id, userConfirmed = false) {
       const actual = target.fields[name], spec = operation.fieldSpecifications.find(field => field.referenceName === name);
       const matches = name === 'System.Tags' ? String(value).split(';').map(tag => tag.trim()).filter(tag => tag && !(operation.legacyPreview && correlationTag(tag))).every(tag => String(actual ?? '').split(';').map(tag => tag.trim()).includes(tag)) : /Path$/.test(name) ? typeof actual === 'string' && actual.toLowerCase() === String(value).toLowerCase() : spec && allowedFieldValue({...spec, allowedValues: [actual]}, value);
       const equivalentHtml = !matches && spec?.type?.toLowerCase() === 'html'
-        && typeof value === 'string' && typeof actual === 'string' && validFieldType(spec, actual)
+        && typeof value === 'string' && typeof actual === 'string' && validFieldType(spec, value) && validFieldType(spec, actual)
         && normalizeParagraphSpacing(value) === normalizeParagraphSpacing(actual);
       requireThat(matches || equivalentHtml, `Bug field ${name} did not match its approved value at readback.`);
     }
