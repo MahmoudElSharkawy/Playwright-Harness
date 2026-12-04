@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+## 4.6.1 — Azure DevOps delivery verification
+
+### Upgrade actions
+
+- Download the 4.6.1 archive and checksum from the same release, verify SHA-256, and re-run setup in each consumer project.
+
+### Changes
+
+- Verify approved Test Case changes, bug reports, and requirements comments when
+  Azure DevOps changes formatting during validation or readback. Meaningful
+  content changes still require review. (#185)
+
 ## 4.6.0 — Configurable UI screenshots in Allure
 
 ### Upgrade actions
