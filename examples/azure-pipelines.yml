@@ -104,7 +104,8 @@ steps:
     condition: and(always(), eq(variables['harnessCTRFPending'], 'True'))
     displayName: Publish CTRF results
 
-  # Round-trip to ADO test points (opt-in). Supply a configured ADO credential
+  # Round-trip to ADO test points (opt-in). Run this once in the single publishing job.
+  # Supply a configured ADO credential with Build Read and Test Management Write
   # and a case map such as {"101":{"test":"exact CTRF test name","pointId":11}}.
   # - script: npx --no pom-harness publish-results --plan <planId> --suite <suiteId> --ctrf ctrf/ctrf-report.json --point-map .harness/ci-test-points.json --build "$(Build.BuildId)" --execute
   #   displayName: Publish outcomes to Azure Test Plans

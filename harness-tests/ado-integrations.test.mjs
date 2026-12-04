@@ -337,11 +337,22 @@ test('PR recovery uses the acknowledged ID without a new create or approval', as
 });
 test('automatic result publication recovers a lost create response and writes only unfinished results', async t => {
   const f = await adoFixture(t);
-  f.state.afterRunCreate = ({res}) => res.destroy();
+  let receiptPath;
+  f.state.afterRunCreate = ({res}) => {
+    receiptPath = join(f.roots.projectRoot, '.harness/state/integrations', f.receipts()[0][0].deliveryId + '.jsonl');
+    unlinkSync(receiptPath);
+    res.destroy();
+  };
   await assert.rejects(publish(f, {execute: true}), /incomplete/);
-  unlinkSync(join(f.roots.projectRoot, '.harness/state/integrations', f.receipts()[0][0].deliveryId + '.jsonl'));
+  assert.equal(existsSync(receiptPath), false);
   f.state.afterRunCreate = undefined;
   Object.assign(f.state.results[0], {state: 'Completed', outcome: publication()[0].outcome, comment: publication()[0].comment});
+  const conflict = legacy();
+  conflict.state.cases[101] = {status: 'blocked', classification: 'environment'};
+  const rejected = prepareLegacyPublication(conflict.manifest, conflict.state);
+  assert.deepEqual((await publish(f, {publication: rejected})).approvalRequired, [101]);
+  await assert.rejects(publish(f, {publication: rejected, execute: true}), /different completed result/);
+  assert.deepEqual((await publish(f, {publication: rejected})).approvalRequired, [101]);
   assert.equal((await publish(f, {execute: true})).runId, 55);
   assert.equal((await publish(f, {execute: true})).runId, 55);
   assert.equal(writes(f).filter(row => row.method === 'POST').length, 1);
@@ -364,10 +375,27 @@ test('automated publication previews only a changed pending outcome and complete
   assert.equal(writes(f).filter(row => row.path.endsWith('/results')).length, 1);
   assert.equal(f.state.results[1].outcome, 'Blocked');
 });
+test('reordering the same approved cases after a lost run acknowledgement cannot create a second run', async t => {
+  const f = await adoFixture(t), {manifest, state} = legacy();
+  f.state.afterRunCreate = ({res}) => res.destroy();
+  await assert.rejects(publish(f, {execute: true}), /incomplete/);
+  f.state.afterRunCreate = undefined;
+  manifest.cases.reverse();
+  const publication = prepareLegacyPublication(manifest, state);
+  assert.equal((await publish(f, {publication, execute: true})).runId, 55);
+  assert.equal(f.state.runs.size, 1);
+  assert.equal(writes(f).filter(row => row.method === 'POST').length, 1);
+});
 test('a clean CI agent publishes mapped results once per build without a verification-state file', async t => {
   const f = await adoFixture(t); configure(f);
   const previous = f.state.fault;
+  const timelineId = 'bbbbbbbb-1111-2222-3333-444444444444', firstJob = '11111111-aaaa-2222-3333-444444444444', secondJob = '22222222-bbbb-2222-3333-444444444444';
+  let jobs = [];
   f.state.fault = request => {
+    if (request.path === `build/builds/55/timeline/${timelineId}`) {
+      request.send({id: timelineId, records: jobs});
+      return true;
+    }
     if (request.path === 'test/runs' && request.req.method === 'GET') {
       const id = request.url.searchParams.get('buildUri')?.split('/').at(-1);
       const rows = [...f.state.runs.values()].filter(run => String(run.build?.id) === id);
@@ -378,19 +406,37 @@ test('a clean CI agent publishes mapped results once per build without a verific
   };
   const args = ['--plan', '1', '--suite', '2', '--build', '55', '--ctrf', 'ctrf/ctrf-report.json', '--point-map', '.harness/ci-points.json'];
   const inventory = async () => [{pid: process.pid, identity: 'ci-local-fixture'}];
-  const run = async roots => {
+  const run = async (roots, jobId) => {
     put(roots.projectRoot, '.harness/integrations.json', {version: 1, ado: f.config});
     put(roots.projectRoot, 'ctrf/ctrf-report.json', {results: {tests: [{name: 'First case', status: 'passed'}, {name: 'Second case', status: 'failed'}]}});
     put(roots.projectRoot, '.harness/ci-points.json', {101: {test: 'First case', pointId: 11}, 102: {test: 'Second case', pointId: 12}});
-    const invoke = extra => runCompatibility('publish-ado-results', ['--project-root', roots.projectRoot, ...args, ...extra], {fetchImpl: f.fetchImpl, environment: {[f.config.credentialRef]: f.credential}, inventory});
+    const invoke = extra => runCompatibility('publish-ado-results', ['--project-root', roots.projectRoot, ...args, ...extra], {
+      fetchImpl: f.fetchImpl, inventory, environment: {[f.config.credentialRef]: f.credential, SYSTEM_JOBID: jobId, SYSTEM_TIMELINEID: timelineId, BUILD_BUILDID: '55', SYSTEM_TEAMPROJECTID: f.state.project.id}
+    });
     assert.deepEqual((await invoke([])).cases.map(row => [row.pointId, row.outcome]), [[11, 'Passed'], [12, 'Failed']]);
     return invoke(['--execute']);
   };
-  assert.equal((await run(f.roots)).runId, 55);
   const other = await adoFixture(t);
-  assert.equal((await run(other.roots)).runId, 55);
+  jobs = [firstJob, secondJob].map(id => ({id, type: 'Job', state: 'inProgress'}));
+  const concurrent = await Promise.allSettled([run(f.roots, firstJob), run(other.roots, secondJob)]);
+  assert(concurrent.every(result => result.status === 'rejected' && /single Azure Pipelines job/.test(result.reason.message)));
+  assert.equal(writes(f).length, 0);
+  jobs[1].state = 'pending';
+  assert.equal((await run(f.roots, firstJob)).runId, 55);
+  jobs[0].state = 'completed'; jobs[1].state = 'inProgress';
+  assert.equal((await run(other.roots, secondJob)).runId, 55);
   assert.equal(writes(f).length, 3);
   assert.equal(f.state.runs.size, 1);
+});
+test('a fresh test run acknowledgement must identify the intended run before results can change', async t => {
+  const f = await adoFixture(t);
+  const other = {id: 99, name: 'Someone else’s test run', plan: {id: '1'}, state: 'InProgress'};
+  f.state.runs.set(other.id, other);
+  f.state.resultsByRun.set(other.id, [{id: 71, testPoint: {id: 11}}, {id: 72, testPoint: {id: 12}}]);
+  f.state.fault = ({path, req, send}) => {if (path === 'test/runs' && req.method === 'POST') {send(other); return true;}};
+  await assert.rejects(publish(f, {execute: true}), /runId=99.*approved run identity/);
+  assert.deepEqual(writes(f).map(request => request.method), ['POST']);
+  assert.equal(other.state, 'InProgress');
 });
 test('all six entrypoints reject package-as-consumer without network', () => {
   for (const name of ['fetch-ado-suite', 'fetch-ado-story', 'publish-ado-results', 'ado-pr', 'tag-ado-workitem', 'relink-ado-story']) {
@@ -505,11 +551,18 @@ test('acknowledged work-item write with wrong readback stays incomplete', async 
   assert.equal(writes(f).length, 1); assert(f.receipts()[0].some(event => event.event === 'acknowledged')); assert.equal(f.receipts()[0].at(-1).event, 'verification-incomplete');
 });
 test('lost PR response records uncertainty and never issues a second create', async t => {
-  const f = await adoFixture(t); f.state.fault = ({path, req, res}) => {if (path.endsWith('/pullrequests') && req.method === 'POST') {res.destroy(); return true;}};
+  const f = await adoFixture(t);
+  let receiptPath;
+  f.state.fault = ({path, req, res}) => {
+    if (path.endsWith('/pullrequests') && req.method === 'POST') {
+      receiptPath = join(f.roots.projectRoot, '.harness/state/integrations', f.receipts()[0][0].deliveryId + '.jsonl');
+      unlinkSync(receiptPath);
+      res.destroy(); return true;
+    }
+  };
   const input = {repository: 'harness', source: 'feature/synthetic', title: 'Synthetic', description: 'Synthetic', execute: true};
   await assert.rejects(createAdoSourceControl(f.client).createPullRequest(input), /incomplete/);
-  assert.equal(writes(f).length, 1); assert(f.receipts()[0].some(event => event.effect === 'uncertain'));
-  unlinkSync(join(f.roots.projectRoot, '.harness/state/integrations', f.receipts()[0][0].deliveryId + '.jsonl'));
+  assert.equal(writes(f).length, 1); assert.equal(existsSync(receiptPath), false);
   f.state.fault = undefined;
   await assert.rejects(createAdoSourceControl(f.client).createPullRequest(input), /uncertain/);
   assert.equal(writes(f).length, 1);

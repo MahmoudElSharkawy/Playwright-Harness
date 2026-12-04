@@ -184,7 +184,10 @@ On a clean Azure Pipelines agent, the opt-in Test Plans step in the
 with `--ctrf <file> --point-map <map> --build <build-id> --execute`.
 Each map entry pairs a case ID with one exact CTRF test name and an Azure test
 point ID, for example `{"101":{"test":"Verify login","pointId":11}}`. Use a
-build identity and map that match the selected plan and suite. The sample
+build identity and map that match the selected plan and suite. Keep one active
+Azure Pipelines job for publication after parallel jobs finish. The CLI checks
+the job against the build timeline using the configured credential’s Build Read
+permission. The sample
 checks the build’s existing JUnit run and artifacts with the pipeline job token
 before publishing.
 

@@ -1,4 +1,4 @@
-import {mkdirSync, openSync, writeSync, fsyncSync, closeSync, existsSync, readFileSync, readdirSync} from 'node:fs';
+import {constants, mkdirSync, openSync, writeSync, fsyncSync, closeSync, existsSync, readFileSync, readdirSync} from 'node:fs';
 import {dirname} from 'node:path';
 import {randomUUID, createHash} from 'node:crypto';
 import {consumerPath} from '../consumer-paths.mjs';
@@ -139,8 +139,11 @@ export function createAdoClient({configuration, roots, resolveCredential, fetchI
     // Recheck after mkdir and use exclusive creation; each event is flushed before dispatch.
     const fd = openSync(consumerPath(roots, receipt), 'wx', 0o600); closeSync(fd);
     function record(event) {
-      const descriptor = openSync(consumerPath(roots, receipt), 'a');
+      const descriptor = openSync(consumerPath(roots, receipt), constants.O_WRONLY | constants.O_APPEND);
       try { writeSync(descriptor, JSON.stringify({deliveryId: id, at: new Date().toISOString(), ...event}) + '\n'); fsyncSync(descriptor); } finally { closeSync(descriptor); }
+    }
+    function recordIncomplete(event) {
+      try {record(event);} catch (error) {if (error.code !== 'ENOENT') throw error;}
     }
     requireValue(sourceFingerprint === undefined || /^[a-f0-9]{64}$/.test(sourceFingerprint), 'Invalid publication fingerprint.');
     record({event: 'authorized', kind, destinationFingerprint: digest(base), ...(sourceFingerprint ? {sourceFingerprint} : {})});
@@ -161,7 +164,7 @@ export function createAdoClient({configuration, roots, resolveCredential, fetchI
           stopped = true;
           const rejected = error instanceof AdoError && [400, 401, 403, 404, 409, 412, 413, 415, 422].includes(error.status);
           const effect = dispatched && !rejected ? 'uncertain' : 'not-executed';
-          record({event: 'incomplete', operation, requestFingerprint, effect, code: error instanceof AdoError ? error.code : 'local-failure'});
+          recordIncomplete({event: 'incomplete', operation, requestFingerprint, effect, code: error instanceof AdoError ? error.code : 'local-failure'});
           const diagnostic = error instanceof AdoError ? error.message : '';
           throw Object.assign(new Error(`ADO delivery incomplete; inspect receipt ${receipt}. No automatic replay.${diagnostic ? ` ${diagnostic}` : ''}`), {delivery: {effect, ...(diagnostic ? {diagnostic} : {})}});
         }
@@ -179,7 +182,7 @@ export function createAdoClient({configuration, roots, resolveCredential, fetchI
       finish() { requireValue(!stopped, 'Cannot complete a stopped ADO delivery.'); record({event: 'completed'}); stopped = true; return {mode: 'execute', receipt}; },
       incomplete(error, identity) {
         stopped = true;
-        record({event: 'verification-incomplete', ...(identity ? {identity} : {})});
+        recordIncomplete({event: 'verification-incomplete', ...(identity ? {identity} : {})});
         const reason = error?.delivery?.diagnostic ?? (error instanceof AdoError || error && !error.code && !error.delivery ? error.message : '');
         return new Error(`ADO verification incomplete; inspect receipt ${receipt}.${identity ? ` Saved ${Object.entries(identity).map(([key, value]) => `${key}=${value}`).join(', ')}.` : ''}${reason ? ` ${reason}` : ''} Reconcile before another delivery.`);
       }

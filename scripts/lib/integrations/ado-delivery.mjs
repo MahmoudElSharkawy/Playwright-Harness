@@ -37,8 +37,9 @@ export function createAdoSourceControl(client) {
       const priorReceipt = saved?.receipt ?? (legacy ? legacy.receipt : null);
       const receipt = priorReceipt ? legacy ? legacy.events : client.receiptEvents(priorReceipt) : [];
       const evidence = receipt.filter(event => event.requestFingerprint === (saved?.request ?? request));
-      const uncertain = Boolean(priorReceipt && !receipt.length)
-        || evidence.some(event => event.event === 'dispatching') && evidence.at(-1)?.effect !== 'not-executed';
+      const lastCreate = evidence.findLast(event => event.operation === 'create-pull-request' && ['acknowledged', 'dispatching', 'incomplete'].includes(event.event));
+      const uncertain = Boolean(priorReceipt && receipt[0]?.event !== 'authorized')
+        || Boolean(lastCreate && lastCreate.effect !== 'not-executed');
       requireValue(!saved || saved.request === request || !saved.id && !uncertain, 'PR content changed. Resolve the original creation for these branches first.');
       const acknowledged = saved?.id ?? evidence.findLast(event => event.event === 'acknowledged')?.identity?.pullRequestId;
       if (acknowledged) {

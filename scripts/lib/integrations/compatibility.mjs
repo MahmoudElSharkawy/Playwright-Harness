@@ -138,7 +138,8 @@ export async function runCompatibility(command, argv, dependencies = {}) {
     if (opt.ctrf || opt.build) {
       requireValue(opt.ctrf && opt.build && opt['point-map'] && !opt['mark-automated'] && !opt.all && !opt.value && !opt['run-key'], 'CI publication needs --ctrf, --build, and --point-map and only publishes outcomes.');
       const {publication, pointIds} = prepareCiPublication(readConsumerJson(roots, opt.ctrf), readConsumerJson(roots, opt['point-map']));
-      return management.publish({publication, pointIds, planId: adoId(opt.plan ?? config.planId), suiteId, buildId: adoId(opt.build), execute: opt.execute ?? false});
+      const buildId = adoId(opt.build);
+      return management.publish({publication, pointIds, planId: adoId(opt.plan ?? config.planId), suiteId, buildId, execute: opt.execute ?? false, environment: dependencies.environment});
     }
     const folder = `execution-tests/ado-suite-${suiteId}`, manifest = readConsumerJson(roots, `${folder}/_suite.json`);
     const planId = adoId(opt.plan ?? manifest.planId); sameDestination(manifest, config, planId, suiteId);

@@ -1,6 +1,6 @@
 import {createHash, randomUUID} from 'node:crypto';
 import {assessRun, requireAssessedResult} from '../execution-core/index.mjs';
-import {adoId, requireValue} from './config.mjs';
+import {adoGuid, adoId, requireValue} from './config.mjs';
 import {editAdoCases} from './ado-case-edits.mjs';
 import {adoRequestFingerprint} from './ado-client.mjs';
 
@@ -8,6 +8,16 @@ const publications = new WeakMap();
 const outcomes = Object.freeze({PASS: 'Passed', FAIL: 'Failed', BLOCKED: 'Blocked', SKIPPED: 'NotExecuted', NEEDS_REVIEW: 'Blocked'});
 const unique = values => new Set(values).size === values.length;
 const createBody = (name, planId, pointIds, buildId) => ({name, plan: {id: String(planId)}, pointIds, automated: false, ...(buildId ? {build: {id: String(buildId)}} : {})});
+async function requireCiPublisher(client, buildId, environment) {
+  const {SYSTEM_JOBID: jobId, SYSTEM_TIMELINEID: timelineId, BUILD_BUILDID: activeBuild, SYSTEM_TEAMPROJECTID: projectId} = environment;
+  const project = await client.projectIdentity();
+  requireValue(String(buildId) === activeBuild && adoGuid(jobId) && adoGuid(timelineId) && project.id.toLowerCase() === projectId?.toLowerCase(),
+    'CI Test Plans publication requires the active Azure Pipelines job for the selected build and project.');
+  const timeline = await client.read(`build/builds/${buildId}/timeline/${timelineId}?api-version=7.1`);
+  requireValue(timeline.id?.toLowerCase() === timelineId.toLowerCase() && Array.isArray(timeline.records), 'Azure did not return the active build timeline.');
+  const active = timeline.records.filter(record => record.type?.toLowerCase() === 'job' && record.state?.toLowerCase() === 'inprogress');
+  requireValue(active.length === 1 && active[0].id?.toLowerCase() === jobId.toLowerCase(), 'Run the Test Plans publish step in a single Azure Pipelines job after parallel jobs finish.');
+}
 function seal(rows, provenance) {
   requireValue(rows.length > 0 && rows.length <= 500 && unique(rows.map(row => row.caseId)), 'Publication needs unique, nonempty bounded case scope.');
   const publication = Object.freeze(rows.map(row => Object.freeze({...row, outcome: outcomes[row.status], comment: row.comment ?? `Harness status=${row.status}; stability=${row.stability}; classification=${row.classification}`})));
@@ -107,9 +117,12 @@ export function createAdoTestManagement(client) {
     delivery?.finish();
     return {...summary, mode: summary.items.some(row => ['rejected', 'uncertain'].includes(row.status)) ? 'incomplete' : 'execute', receipt};
   }
-  async function publish({publication, planId, suiteId, pointIds = {}, execute = false, name, resumeRunId, onIdentity, onReceipt, points: providedPoints, buildId, runKey}) {
+  async function publish({publication, planId, suiteId, pointIds = {}, execute = false, name, resumeRunId, onIdentity, onReceipt, onApproved, points: providedPoints, buildId, runKey, environment = process.env}) {
       requireValue(publications.has(publication), 'Use a validated publication input.'); planId = adoId(planId); suiteId = adoId(suiteId);
-      if (buildId !== undefined) buildId = adoId(buildId);
+      if (buildId !== undefined) {
+        buildId = adoId(buildId);
+        if (execute) await requireCiPublisher(client, buildId, environment);
+      }
       if (runKey !== undefined) requireValue(!buildId && typeof runKey === 'string' && /^[a-z0-9][a-z0-9.-]{0,63}$/i.test(runKey), 'Supply a stable run key for a separate non-CI run.');
       requireValue(Object.keys(pointIds).every(id => publication.some(row => row.caseId === adoId(id))), 'Point selections contain cases outside publication scope.');
       const points = providedPoints ?? await client.list(`test/Plans/${planId}/Suites/${suiteId}/points?api-version=7.1`, 'offset');
@@ -140,8 +153,9 @@ export function createAdoTestManagement(client) {
           const events = receipt.filter(event => event.requestFingerprint === request);
           const acknowledged = events.findLast(event => event.event === 'acknowledged')?.identity?.runId;
           if (!row.runId && acknowledged) row.runId = adoId(acknowledged);
-          const uncertain = Boolean(row.receipt && !receipt.length)
-            || events.some(event => event.event === 'dispatching') && events.at(-1)?.effect !== 'not-executed';
+          const lastCreate = receipt.findLast(event => event.operation === 'create-run' && ['acknowledged', 'dispatching', 'incomplete'].includes(event.event));
+          const uncertain = Boolean(row.receipt && receipt[0]?.event !== 'authorized')
+            || Boolean(lastCreate && lastCreate.effect !== 'not-executed');
           if (!row.runId && (buildId || uncertain)) {
             const build = buildId ? `&buildUri=${encodeURIComponent(`vstfs:///Build/Build/${buildId}`)}` : '';
             const runs = await client.list(`test/runs?planId=${planId}&includeRunDetails=true&api-version=7.1${build}`, 'offset');
@@ -149,11 +163,13 @@ export function createAdoTestManagement(client) {
             requireValue(matches.length <= 1 && (matches.length === 1 || !uncertain), 'Test run creation is uncertain. Reconcile the original run before retrying.');
             if (matches.length) row.runId = adoId(matches[0].id);
           }
-          row.approved = publication.map(({caseId, outcome, comment}) => ({caseId, outcome, comment}));
+          const approved = publication.map(({caseId, outcome, comment}) => ({caseId, outcome, comment}));
+          if (!row.runId && !row.approved) row.approved = approved;
           save(row);
-          return publish({publication, planId, suiteId, pointIds: row.selection, points, execute, name: row.name, resumeRunId: row.runId, buildId,
+          return publish({publication, planId, suiteId, pointIds: row.selection, points, execute, name: row.name, resumeRunId: row.runId, buildId, environment,
             onReceipt(receipt) {if (!row.runId) {row.receipt = receipt; save(row);}},
-            onIdentity({runId}) {row.runId = runId; save(row);}});
+            onIdentity({runId}) {row.runId = runId; save(row);},
+            onApproved() {row.approved = approved; save(row);}});
         });
       }
       requireValue(unique(points.map(point => adoId(point.id))), 'ADO returned duplicate points.');
@@ -178,15 +194,22 @@ export function createAdoTestManagement(client) {
         requireValue(values.every(value => value.testCase === undefined || rows.some(row => row.pointId === adoId(value.testPoint.id) && row.caseId === adoId(value.testCase.id))), 'ADO result belongs to another case.');
         return values;
       }
+      const runName = name ?? `Harness delivery ${delivery.id}`;
+      async function verifyRun() {
+        const saved = await client.read(`test/runs/${runId}?api-version=7.1`);
+        requireValue(adoId(saved.id) === runId && adoId(saved.plan?.id) === planId && saved.name === runName
+          && (!buildId || String(saved.build?.id) === String(buildId)) && saved.isAutomated !== true && saved.automated !== true,
+        'ADO run does not match the approved run identity.');
+        return saved;
+      }
       try {
         if (resumeRunId !== undefined) {
-          runId = adoId(resumeRunId); const adopted = await client.read(`test/runs/${runId}?api-version=7.1`);
-          requireValue(adoId(adopted.id) === runId && adoId(adopted.plan?.id) === planId && adopted.name === name && (!buildId || String(adopted.build?.id) === String(buildId)) && adopted.isAutomated !== true && adopted.automated !== true, 'Adopted ADO run does not match the frozen publication identity.');
-          adoptedCompleted = adopted.state === 'Completed';
+          runId = adoId(resumeRunId);
         } else {
-          const run = await delivery.write('create-run', 'test/runs?api-version=7.1', createBody(name ?? `Harness delivery ${delivery.id}`, planId, rows.map(row => row.pointId), buildId), {method: 'POST', onIdentity});
+          const run = await delivery.write('create-run', 'test/runs?api-version=7.1', createBody(runName, planId, rows.map(row => row.pointId), buildId), {method: 'POST', onIdentity});
           runId = adoId(run.id);
         }
+        adoptedCompleted = (await verifyRun()).state === 'Completed';
         delivery.identified({runId}); await onIdentity?.({runId});
         const before = await results();
         const body = rows.map(row => ({id: adoId(before.find(value => adoId(value.testPoint.id) === row.pointId).id), outcome: row.outcome, state: 'Completed', comment: row.comment}));
@@ -196,15 +219,15 @@ export function createAdoTestManagement(client) {
         function verifyResults(after) {
           requireValue(body.every(expected => after.some(actual => matches(expected, actual))), 'Published result readback or identity association mismatch.');
         }
-        if (adoptedCompleted) {verifyResults(before); delivery.verified({runId, resultCount: body.length}); return {...delivery.finish(), runId, count: rows.length};}
+        if (adoptedCompleted) {verifyResults(before); await onApproved?.(); delivery.verified({runId, resultCount: body.length}); return {...delivery.finish(), runId, count: rows.length};}
         const pending = body.filter(expected => !before.some(actual => matches(expected, actual)));
         if (resumeRunId !== undefined) requireValue(pending.every(expected => !before.some(actual => adoId(actual.id) === expected.id && actual.state === 'Completed')),
           'The saved run already contains a different completed result. Review the affected outcome before changing it.');
+        await onApproved?.();
         if (pending.length) {await delivery.write('update-results', `test/runs/${runId}/results?api-version=7.1`, pending); verifyResults(await results());}
         delivery.verified({runId, resultCount: body.length});
         await delivery.write('complete-run', `test/runs/${runId}?api-version=7.1`, {state: 'Completed'});
-        const complete = await client.read(`test/runs/${runId}?api-version=7.1`);
-        requireValue(adoId(complete.id) === runId && complete.state === 'Completed', 'ADO run completion did not verify.');
+        requireValue((await verifyRun()).state === 'Completed', 'ADO run completion did not verify.');
         verifyResults(await results());
         delivery.verified({runId}); return {...delivery.finish(), runId, count: rows.length};
       } catch (error) {throw delivery.incomplete(error, runId ? {runId} : undefined);}

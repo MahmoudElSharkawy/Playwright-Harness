@@ -181,7 +181,7 @@ export async function publishDesign(roots, designId, options = {}) {
 function receiptIdentity(client, outcome, operation, approval) {
   if (!outcome.receipt) return null;
   const events = client.receiptEvents(outcome.receipt);
-  if (!events.length) return null;
+  if (!events.length || events.every(event => ['incomplete', 'verification-incomplete'].includes(event.event))) return null;
   requireThat(events[0]?.event === 'authorized' && events[0].sourceFingerprint === approval && events[0].kind === 'case-design', 'Receipt does not match this approved delivery.');
   const expected = adoRequestFingerprint(operation.request.route, operation.request.method, operation.request.body);
   requireThat(events.some(event => event.event === 'prepared' && event.requestFingerprint === expected) && events.filter(event => event.requestFingerprint).every(event => event.requestFingerprint === expected), 'Receipt request fingerprint differs from approved intent.');
