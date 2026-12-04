@@ -13,8 +13,9 @@ import {EXECUTION_DOCUMENT, readBounded, writeJson, ownedFile} from './storage.m
 import {withTransition} from './lock.mjs';
 import {consumerPath, packageRoot} from '../consumer-paths.mjs';
 import {digest} from '../execution-core/data.mjs';
-import {loadBugSchema, bugSchemaFingerprint, inspectBugFields, allowedFieldValue} from '../integrations/bug-fields.mjs';
+import {loadBugSchema, bugSchemaFingerprint, inspectBugFields, allowedFieldValue, validFieldType} from '../integrations/bug-fields.mjs';
 import {discoverWorkItems} from '../integrations/ado-discovery.mjs';
+import {normalizeParagraphSpacing} from '../integrations/ado-html.mjs';
 
 const workItem = async (client, id) => {const item = await client.read(`wit/workitems/${adoId(id)}?$expand=relations&api-version=7.1`); requireThat(adoId(item.id) === adoId(id) && Number.isInteger(item.rev) && item.rev > 0 && item.fields, 'Bug readback has an invalid identity.'); await client.requireWorkItemProject(item); return item;};
 const correlationTag = tag => /^harness-(?:defect|filing)-[a-f0-9]+$/i.test(tag);
@@ -130,7 +131,10 @@ async function verifyBug(client, operation, id, userConfirmed = false) {
       const name = row.path.slice('/fields/'.length), value = row.value;
       const actual = target.fields[name], spec = operation.fieldSpecifications.find(field => field.referenceName === name);
       const matches = name === 'System.Tags' ? String(value).split(';').map(tag => tag.trim()).filter(tag => tag && !(operation.legacyPreview && correlationTag(tag))).every(tag => String(actual ?? '').split(';').map(tag => tag.trim()).includes(tag)) : /Path$/.test(name) ? typeof actual === 'string' && actual.toLowerCase() === String(value).toLowerCase() : spec && allowedFieldValue({...spec, allowedValues: [actual]}, value);
-      requireThat(matches, `Bug field ${name} did not match its approved value at readback.`);
+      const equivalentHtml = !matches && spec?.type?.toLowerCase() === 'html'
+        && typeof value === 'string' && typeof actual === 'string' && validFieldType(spec, value) && validFieldType(spec, actual)
+        && normalizeParagraphSpacing(value) === normalizeParagraphSpacing(actual);
+      requireThat(matches || equivalentHtml, `Bug field ${name} did not match its approved value at readback.`);
     }
   };
   await verify(item);

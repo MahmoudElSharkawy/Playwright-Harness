@@ -46,7 +46,7 @@ export function workItemField(instance, detail = {}, {unavailable = false} = {})
   return field;
 }
 
-/** Compare only typed values; native case narrative/steps/history keep their exact checks. */
+/** Compare typed values. Work-item HTML and Steps XML are verified by their callers. */
 export function equivalentFieldValue(spec, expected, actual) {
   if (!validType(spec, expected) || !validType(spec, actual)) return false;
   const type = typeOf(spec);

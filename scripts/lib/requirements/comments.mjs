@@ -3,6 +3,7 @@ import {consumerPath} from '../consumer-paths.mjs';
 import {fingerprint, requireThat} from '../execution-core/data.mjs';
 import {writeJson, readBounded} from '../execute/storage.mjs';
 import {adoId} from '../integrations/config.mjs';
+import {normalizeParagraphSpacing} from '../integrations/ado-html.mjs';
 import {captureRequirements, requirementsClient, readStoryComments} from './sources.mjs';
 import {readRequirements, readRequirementsSource, readChatReview, lockRequirements, reviewDifferences} from './index.mjs';
 import {renderChatTable, renderComment, renderReviewSummary} from './review.mjs';
@@ -52,8 +53,8 @@ function attributeQuoteKey(html) {
 function sameCommentHtml(expected, actual) {
   if (typeof expected !== 'string' || typeof actual !== 'string') return false;
   if (expected === actual) return true;
-  const key = attributeQuoteKey(expected);
-  return key !== null && key === attributeQuoteKey(actual);
+  const key = normalizeParagraphSpacing(attributeQuoteKey(expected));
+  return key !== null && key === normalizeParagraphSpacing(attributeQuoteKey(actual));
 }
 async function planFor(roots, id, options) {
   const state = readRequirements(roots, id); requireThat(state?.review?.snapshot === state.snapshot, 'Review/source binding is incomplete.');

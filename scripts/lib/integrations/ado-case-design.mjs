@@ -1,8 +1,9 @@
 import {fingerprint, requireThat} from '../execution-core/data.mjs';
 import {adoId, workItemLinkId, validateCaseFieldValues} from './config.mjs';
 import {workItemField, validFieldType, allowedFieldValue, equivalentFieldValue, derivedClassificationField} from './bug-fields.mjs';
-import {editableSteps, editStepsXml} from './ado-step-edit.mjs';
+import {editableSteps, editStepsXml, sameStepsXml} from './ado-step-edit.mjs';
 import {parameterizedText, parseStepsXml, htmlToText} from './ado-steps.mjs';
+import {normalizeParagraphSpacing, plainHtmlParagraphs} from './ado-html.mjs';
 import {escapeHtml} from '../requirements/review.mjs';
 import {TEST_TYPES, SCENARIO_TYPES, preparationSteps} from '../test-case-design/review.mjs';
 
@@ -48,8 +49,7 @@ function publicationFields(client, schema, overrides, before, project) {
 function validatedDefaults(schema, fields, item, before) {
   requireThat(item?.fields && typeof item.fields === 'object' && !Array.isArray(item.fields), 'ADO server validation returned incomplete Test Case fields.');
   for (const [name, value] of Object.entries(fields)) {
-    const spec = schema.find(field => field.referenceName === name);
-    requireThat(FIELDS.includes(name) ? item.fields[name] === value : equivalentFieldValue(spec, value, item.fields[name]), `ADO server validation changed requested field ${name}; review the field choice before publication.`);
+    requireThat(matchesField(schema, name, value, item.fields[name]), `ADO server validation changed requested field ${name}; review the field choice before publication.`);
   }
   const defaults = {}, preserved = [];
   for (const spec of schema) {
@@ -68,10 +68,14 @@ function validatedDefaults(schema, fields, item, before) {
   return {defaults, preserved: preserved.sort()};
 }
 
-function matchesField(operation, name, expected, actual) {
+function matchesField(schema, name, expected, actual) {
   if (expected === actual) return true;
-  const spec = !FIELDS.includes(name) && operation.publicationFields?.schema.find(field => field.referenceName === name);
-  return spec ? equivalentFieldValue(spec, expected, actual) : expected === actual;
+  if (name === 'Microsoft.VSTS.TCM.Steps') return sameStepsXml(expected, actual);
+  if (name === 'System.Description' && typeof expected === 'string' && typeof actual === 'string') {
+    return normalizeParagraphSpacing(withoutCoverageMarkers(expected)) === normalizeParagraphSpacing(withoutCoverageMarkers(actual));
+  }
+  const spec = !FIELDS.includes(name) && schema?.find(field => field.referenceName === name);
+  return Boolean(spec && equivalentFieldValue(spec, expected, actual));
 }
 function steps(row, preparation, old) {
   const setup = preparationSteps(row, preparation), desired = [...setup, ...row.steps];
@@ -89,13 +93,37 @@ function steps(row, preparation, old) {
   const ids = [...setup.map((_, index) => index < preparationCount ? parsed.rows[index].id : ++next), ...row.steps.map((_, index) => business[index]?.id ?? ++next)];
   return editStepsXml(xml, old?.fields ?? {}, desired.map((step, index) => ({id: ids[index], action: {text: step.action}, expected: {text: step.expected}})), parsed.rows.filter(step => !ids.includes(step.id)).map(step => step.id));
 }
+const coverageMarker = (storyId, closing = false) => `<!-- ${closing ? '/' : ''}pom-harness:coverage:story-${storyId} -->`;
+function coverageParagraphs(html) {
+  return plainHtmlParagraphs(html).flatMap(({text, start, quoted}) => {
+    const storyId = /^<p>Coverage reference: Story (\d+) — [^<]*\. *<\/p>$/.exec(text)?.[1];
+    return storyId ? [{storyId, start, end: start + text.length, quoted}] : [];
+  });
+}
+
+function withoutCoverageMarkers(html) {
+  for (const {storyId, start, end} of coverageParagraphs(html).reverse()) {
+    const begin = coverageMarker(storyId), close = coverageMarker(storyId, true);
+    if (html.endsWith(begin, start) && html.startsWith(close, end)) {
+      html = html.slice(0, start - begin.length) + html.slice(start, end) + html.slice(end + close.length);
+    }
+  }
+  return html;
+}
+
 function description(row, storyId, old) {
-  const begin = `<!-- pom-harness:coverage:story-${storyId} -->`, end = `<!-- /pom-harness:coverage:story-${storyId} -->`;
+  const begin = coverageMarker(storyId), end = coverageMarker(storyId, true);
   const block = begin + '<p>Coverage reference: Story ' + storyId + ' — ' + row.coverageReferences.map(ref => escapeHtml(ref.label)).join('; ') + '.</p>' + end;
   const before = old?.fields['System.Description'] ?? ''; requireThat(typeof before === 'string', 'Existing Description is not a supported string.');
   const start = before.indexOf(begin), stop = before.indexOf(end);
   requireThat((start === -1) === (stop === -1) && (start === -1 || stop > start && before.indexOf(begin, start + begin.length) === -1 && before.indexOf(end, stop + end.length) === -1), 'Existing coverage block is malformed or duplicated; review before editing.');
-  return start === -1 ? before + block : before.slice(0, start) + block + before.slice(stop + end.length);
+  const markerless = coverageParagraphs(before).filter(paragraph =>
+    !paragraph.quoted && paragraph.storyId === String(storyId) && (start === -1 || paragraph.start < start || paragraph.end > stop));
+  requireThat(markerless.length <= (start === -1 ? 1 : 0), 'Existing coverage block is duplicated; review before editing.');
+  if (start !== -1) return before.slice(0, start) + block + before.slice(stop + end.length);
+  if (!markerless.length) return before + block;
+  const [paragraph] = markerless;
+  return before.slice(0, paragraph.start) + block + before.slice(paragraph.end);
 }
 export async function prepareCaseOperation(client, state, row, {validate = true, fields: overrides = {}} = {}) {
   const captured = state.evidence.existing.find(item => String(item.id) === row.id), preparation = state.draft.preparations.find(item => item.caseId === row.id);
@@ -159,10 +187,11 @@ export async function verifyCaseOperation(client, operation, id, {historical = f
   requireThat(revision.id === id && revision.rev === expectedRevision && item.rev >= expectedRevision && isType(item) && isType(revision), 'Case type or expected native revision did not verify.');
   // Legacy approvals retain their original marker in the request, but known/confirmed IDs are verified by native content.
   const expected = Object.entries(operation.fields).filter(([name]) => name !== 'System.History');
-  requireThat(expected.every(([name, value]) => matchesField(operation, name, value, revision.fields[name])), 'Readback differs from the approved native fields.');
-  requireThat(expected.every(([name, value]) => matchesField(operation, name, value, item.fields[name])), 'Case changed after the approved operation; revalidate affected coverage.');
-  requireThat(Object.entries(operation.publicationFields?.defaults ?? {}).every(([name, value]) => matchesField(operation, name, value, revision.fields[name]) && matchesField(operation, name, value, item.fields[name])), 'Readback differs from the approved server-default fields.');
-  requireThat((operation.publicationFields?.preserved ?? []).every(name => operation.before && Object.hasOwn(operation.before.fields, name) && Object.hasOwn(revision.fields, name) && Object.hasOwn(item.fields, name) && matchesField(operation, name, operation.before.fields[name], revision.fields[name]) && matchesField(operation, name, operation.before.fields[name], item.fields[name])), 'Readback changed an unrequested preserved field; retain uncertainty and review the native change.');
+  const schema = operation.publicationFields?.schema;
+  requireThat(expected.every(([name, value]) => matchesField(schema, name, value, revision.fields[name])), 'Readback differs from the approved native fields.');
+  requireThat(expected.every(([name, value]) => matchesField(schema, name, value, item.fields[name])), 'Case changed after the approved operation; revalidate affected coverage.');
+  requireThat(Object.entries(operation.publicationFields?.defaults ?? {}).every(([name, value]) => matchesField(schema, name, value, revision.fields[name]) && matchesField(schema, name, value, item.fields[name])), 'Readback differs from the approved server-default fields.');
+  requireThat((operation.publicationFields?.preserved ?? []).every(name => operation.before && Object.hasOwn(operation.before.fields, name) && Object.hasOwn(revision.fields, name) && Object.hasOwn(item.fields, name) && matchesField(schema, name, operation.before.fields[name], revision.fields[name]) && matchesField(schema, name, operation.before.fields[name], item.fields[name])), 'Readback changed an unrequested preserved field; retain uncertainty and review the native change.');
   if (operation.relation) requireThat([revision, item].every(target => (target.relations ?? []).some(relation => relation.rel === operation.relation.rel && relation.url.toLowerCase() === operation.relation.url.toLowerCase())), 'Created case lacks the approved story relation.');
   if (operation.before) requireThat(fingerprint(item.relations ?? []) === fingerprint(operation.before.relations ?? []), 'Existing case relationships changed.');
   return item;

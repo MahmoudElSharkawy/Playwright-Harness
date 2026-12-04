@@ -15,6 +15,58 @@ const fieldChoices = (caseId, fields) => ({version: 1, cases: [{caseId, fields}]
 const confirmation = (approval, adoId = 800) => ({approval, caseId: 'NEW-01', adoId});
 const extraField = (f, referenceName, type = 'string', options = {}) => f.control.fields.push({referenceName, name: referenceName, type, readOnly: false, ...options});
 
+test('Azure formatting changes preserve one batch approval, recovery and one coverage paragraph', async t => {
+  const surrounding = '<pre><span title="literal </pre>"></span><p>Coverage reference: Story 200 — Keep this example. </p></pre>'
+    + '<svg><![CDATA[</svg><p>Coverage reference: Story 200 — Keep this literal. </p>]]></svg><p>Keep this description.</p>';
+  const otherCoverage = '<p>Coverage reference: Story 201 — Keep other coverage.</p>';
+  const f = await adoDesignFixture(t, {}, {existingFields: {
+    'System.Description': surrounding + '<p>Coverage reference: Story 200 — Outdated coverage. </p>' + otherCoverage
+  }});
+  f.control.normalizations['System.Description'] = html => html
+    .replace(/<!-- \/?pom-harness:coverage:story-\d+ -->/g, '')
+    .replace(/(<p>Coverage reference: Story 200 — [^<]*\.)<\/p>/g, '$1 </p>');
+  f.control.normalizations['Microsoft.VSTS.TCM.Steps'] = xml => xml.replaceAll('<description/>', '<description />');
+  const options = {client: f.client}, preview = await previewDesign(f.roots, 'login', options);
+  assert.equal(f.control.writes, 0);
+  assert.equal(preview.operations[1].fields['System.Description'].slice(surrounding.length).match(/Coverage reference: Story 200/g).length, 1);
+
+  // The update is applied, but its acknowledgement is lost.
+  f.control.loseUpdate = true;
+  const approved = {...options, approval: preview.fingerprint};
+  const delivered = await publishDesign(f.roots, 'login', approved);
+  assert.deepEqual(delivered.outcomes.map(row => row.status), ['applied', 'uncertain']);
+  const recovered = await reconcileDesign(f.roots, 'login', options);
+  assert.deepEqual(recovered.outcomes.map(row => row.status), ['applied', 'applied']);
+  assert.equal((await publishDesign(f.roots, 'login', approved)).mode, 'completed');
+  assert.equal(f.control.writes, 2);
+  assert.equal(f.state.items.get(101).fields['System.Description'],
+    surrounding + '<p>Coverage reference: Story 200 — AC-1: Successful sign-in. </p>' + otherCoverage);
+});
+
+test('markerless coverage updates preserve quoted descriptions and resume after self-closing foreign tags', async t => {
+  const quote = '<blockquote><div><p>Coverage reference: Story 200 — Keep this quotation.</p></div></blockquote>';
+  const foreign = '<svg data-path=/images/><foreignObject><p>Coverage reference: Story 200 — Keep this embedded text.</p></foreignObject></svg>';
+  const old = '<p>Coverage reference: Story 200 — Outdated coverage. </p>';
+  const updated = '<p>Coverage reference: Story 200 — AC-1: Successful sign-in.</p>';
+  for (const [name, surrounding, previous] of [
+    ['quote without prior coverage', quote, ''],
+    ['quote with prior coverage', quote, old],
+    ['prior coverage after SVG and MathML', '<svg width="1"/><math />', old],
+    ['prior coverage after SVG with an unquoted attribute ending in a slash', foreign, old]
+  ]) {
+    await t.test(name, async t => {
+      const f = await adoDesignFixture(t, {}, {existingFields: {'System.Description': surrounding + previous}});
+      f.control.normalizations['System.Description'] = html => html.replace(/<!-- \/?pom-harness:coverage:story-\d+ -->/g, '');
+      const options = {client: f.client, selected: ['101']};
+      const preview = await previewDesign(f.roots, 'login', options);
+      const published = await publishDesign(f.roots, 'login', {...options, approval: preview.fingerprint});
+      assert.equal(published.mode, 'completed');
+      assert.equal(f.control.writes, 1);
+      assert.equal(f.state.items.get(101).fields['System.Description'], surrounding + updated);
+    });
+  }
+});
+
 test('required managed metadata reaches validate-only and existing custom fields retain false zero and allowed empty', async t => {
   const f = await adoDesignFixture(t);
   extraField(f, 'Custom.Required', 'string', {alwaysRequired: true}); extraField(f, 'Custom.Enabled', 'boolean'); extraField(f, 'Custom.Count', 'integer'); extraField(f, 'Custom.Empty', 'string', {alwaysRequired: true, allowedValues: ['']});

@@ -26,6 +26,29 @@ const put = (f, file, data) => {const path = join(f.roots.projectRoot, file); mk
 const cli = (f, command, args) => runCompatibility(command, ['--project-root', f.roots.projectRoot, ...args], {fetchImpl: f.fetchImpl, environment: {[f.config.credentialRef]: f.credential}});
 const apply = async (f, input) => f.management.editCases({input, execute: true, approval: (await f.management.editCases({input})).fingerprint});
 
+test('step readback accepts Azure serialization and still rejects changed content or order', async t => {
+  for (const variant of ['formatting', 'expected result', 'order']) {
+    const f = await setup(t), field = 'Microsoft.VSTS.TCM.Steps', prior = f.state.fault;
+    f.state.items.get(101).fields[field] = steps.replace('>Close<', '>Close the user&#039;s and owner&#x0027;s accounts<');
+    const input = proposal({id: 101, revision: 1, steps: [
+      {id: 2}, {id: 4, expected: {text: "It shows the user's name."}}, {id: 6}
+    ]});
+    f.state.fault = request => {
+      const item = f.state.items.get(101);
+      if (request.path !== 'wit/workitems/101' || request.req.method !== 'GET' || item.rev !== 2) return prior(request);
+      let xml = item.fields[field].replaceAll('<description/>', '<description />').replace(/&apos;|&#039;|&#x0027;/g, "'");
+      if (variant === 'expected result') xml = xml.replace("user's name", "owner's name");
+      if (variant === 'order') xml = xml.replace(/(<step id="2"[\s\S]*?<\/step>)(<step id="4"[\s\S]*?<\/step>)/, '$2$1');
+      request.send({...item, fields: {...item.fields, [field]: xml}});
+      return true;
+    };
+    const result = await apply(f, input);
+    assert.equal(result.cases[0].status, variant === 'formatting' ? 'completed' : 'uncertain', variant);
+    assert.equal(writes(f).length, 1);
+    assert.match(f.state.items.get(101).fields[field], /user&#039;s and owner&#x0027;s accounts/);
+  }
+});
+
 test('case edits preview exact title changes without mutation and execute the reviewed plan only', async t => {
   const f = await setup(t), original = structuredClone(f.state.items.get(101));
   const input = proposal({id: 101, revision: 1, title: 'Updated عنوان'});

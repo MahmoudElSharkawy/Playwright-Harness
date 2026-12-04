@@ -8,6 +8,7 @@ import {captureRequirements, prepareRequirements, readRequirements, readChatRevi
 import {readStoryComments} from '../scripts/lib/requirements/sources.mjs';
 import {previewRequirementsComment, publishRequirementsComment, reconcileRequirementsComment} from '../scripts/lib/requirements/comments.mjs';
 import {digest, fingerprint} from '../scripts/lib/execution-core/data.mjs';
+import {normalizeParagraphSpacing} from '../scripts/lib/integrations/ado-html.mjs';
 
 async function setup(t) {
   const fixture = await adoFixture(t), {state} = fixture;
@@ -330,6 +331,27 @@ test('older rated drafts with internal-looking text preview and post after norma
 });
 
 const legacyComment = '<p>Approved questions.</p><ul>' + ['password-policy', 'address-format', 'retry-limit', 'expiry-time'].map(value => `<li data-q="${value}">Clarify ${value}.</li>`).join('') + '</ul>';
+
+test('Azure paragraph spacing verifies on an approved requirements comment', async t => {
+  const f = await setup(t), options = {client: f.client};
+  edit(f, {comment: 'Please confirm the approved retry limit.'});
+  f.control.transformComment = html => html.replace('retry limit.</p>', 'retry limit. </p>');
+  const preview = await previewRequirementsComment(f.roots, 'checkout', options);
+  const posted = await publishRequirementsComment(f.roots, 'checkout', {...options, approval: preview.fingerprint});
+  assert.equal(posted.mode, 'completed');
+  assert.equal(f.posts().length, 1);
+  assert.match(f.discussion.at(-1).text, /retry limit\. <\/p>/);
+});
+
+test('ADO formatting comparison preserves spacing in styled and preformatted markup', () => {
+  const pre = '<pre><span title="literal </pre>"></span><p>value </p></pre>';
+  const styled = '<div style="white-space&#58; pre"><p>value </p></div>';
+  const literal = '<a title="<p>value </p>">literal</a>';
+  const foreign = '<svg><![CDATA[</svg><p>value </p>]]></svg>';
+  for (const html of [pre, styled, literal, foreign]) {
+    assert.equal(normalizeParagraphSpacing(html + '<p>ordinary </p>'), html + '<p>ordinary</p>');
+  }
+});
 const removeDataQuotes = html => html.replace(/(data-(?:q|vss-mention))="([^"\s<>]+)"/g, '$1=$2');
 const numericSeverityIcons = (html, hex = false) => html.replace(/[🔴🟠🔵]/gu, icon => `&#${hex ? 'X000' + icon.codePointAt(0).toString(16).toUpperCase() : '000' + icon.codePointAt(0)};`);
 async function pendingLegacyComment(f, sent, stored, {acknowledged = true, receipt = false} = {}) {

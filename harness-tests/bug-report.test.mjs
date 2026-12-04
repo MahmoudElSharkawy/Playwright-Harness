@@ -126,6 +126,20 @@ test('server readback mismatch cannot become a completed bug delivery', async t 
   ado.state.afterBugCreate = ({item}) => {item.fields['System.Title'] = 'Unexpectedly transformed title';};
   await assert.rejects(fileBugReport(roots, 'bug-readback', preview.hash, dependencies), /approved value at readback/i); assert.equal(ado.state.items.get(800).id, 800);
 });
+test('bug filing verifies insignificant paragraph spacing without filing twice', async t => {
+  const ado = await adoFixture(t), {roots} = fixture(t), dependencies = deps(ado, roots), report = 'bug-paragraph';
+  prepareBugReport(roots, report, input());
+  const preview = await previewBugReport(roots, report, dependencies);
+  approveBugReport(roots, report, preview.hash);
+  ado.state.afterBugCreate = ({item}) => {
+    const field = 'Microsoft.VSTS.TCM.ReproSteps';
+    item.fields[field] = item.fields[field].replace(/(<p>User confirmation: [^<]*)<\/p>/, '$1 </p>');
+  };
+  const result = await fileBugReport(roots, report, preview.hash, dependencies);
+  assert.equal(result.bugs[0].state, 'COMPLETED');
+  assert.equal((await fileBugReport(roots, report, preview.hash, dependencies)).bugs[0].state, 'COMPLETED');
+  assert.equal(writes(ado).filter(item => item.path === 'wit/workitems/$bug').length, 1);
+});
 test('an older approved bug resumes its attachment using the retained creation receipt', async t => {
   const ado = await adoFixture(t), {roots} = fixture(t), dependencies = deps(ado, roots), raw = input(), reportId = 'bug-legacy-receipt';
   writeFileSync(join(roots.projectRoot, 'proof.log'), 'Synthetic status failure.');
