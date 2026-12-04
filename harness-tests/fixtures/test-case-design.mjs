@@ -44,7 +44,7 @@ export async function adoDesignFixture(t, overrides = {}, {existingFields = {}} 
       if (url.searchParams.get('validateOnly') === 'true') {control.validations.push(structuredClone(body)); send(item); return true;}
       if (create) f.state.nextBug++;
       f.state.items.set(item.id, item); history.set(item.id, [...(history.get(item.id) ?? []), structuredClone(item)]); control.writes++;
-      if (create) {
+      if (body.some(operation => operation.path === '/relations/-' && operation.value.rel === 'Microsoft.VSTS.Common.TestedBy-Reverse')) {
         const relation = {rel: 'Microsoft.VSTS.Common.TestedBy-Forward', url: `${f.config.organizationUrl}/_apis/wit/workitems/${item.id}`}; story.relations.push(relation); story.rev++;
         history.set(200, [...history.get(200), structuredClone(story)]); control.storyUpdates.push({workItemId: 200, rev: story.rev, fields: {'System.Rev': {oldValue: story.rev - 1, newValue: story.rev}}, relations: {added: [relation]}});
       }

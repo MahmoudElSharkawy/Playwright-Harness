@@ -83,7 +83,7 @@ export async function executeMain(roots, args, dependencies = {}) {
   }
   if (command === 'login-state') {const {positional} = options(rest.slice(1)); requireThat(positional[0] === 'import' && positional.length === 4, 'login-state <exec> import <target> <user> <file>'); return importLogin(roots, executionId, ...positional.slice(1));}
   if (command === 'file-bugs' || command === 'publish-results') {
-    const {opt, positional} = options(rest.slice(1), ['recreate', 'drafts', 'point-map', 'include', ...(command === 'file-bugs' ? ['confirmation'] : [])], ['execute', 'include-changed', 'new-run', ...(command === 'file-bugs' ? ['reconcile'] : [])]); requireThat(!positional.length, 'Unexpected delivery argument.');
+    const {opt, positional} = options(rest.slice(1), ['drafts', 'point-map', 'include', ...(command === 'file-bugs' ? ['confirmation'] : [])], ['execute', 'include-changed', 'new-run', ...(command === 'file-bugs' ? ['reconcile'] : [])]); requireThat(!positional.length, 'Unexpected delivery argument.');
     if (opt.confirmation) opt.confirmation = readBounded(consumerPath(roots, opt.confirmation));
     const {deliverExecution} = await import('./lib/execute/delivery.mjs'); return deliverExecution(roots, executionId, command, opt);
   }

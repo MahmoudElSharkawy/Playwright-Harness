@@ -1,11 +1,13 @@
-import {createHash} from 'node:crypto';
+import {createHash, randomUUID} from 'node:crypto';
 import {assessRun, requireAssessedResult} from '../execution-core/index.mjs';
 import {adoId, requireValue} from './config.mjs';
 import {editAdoCases} from './ado-case-edits.mjs';
+import {adoRequestFingerprint} from './ado-client.mjs';
 
 const publications = new WeakMap();
 const outcomes = Object.freeze({PASS: 'Passed', FAIL: 'Failed', BLOCKED: 'Blocked', SKIPPED: 'NotExecuted', NEEDS_REVIEW: 'Blocked'});
 const unique = values => new Set(values).size === values.length;
+const createBody = (name, planId, pointIds, buildId) => ({name, plan: {id: String(planId)}, pointIds, automated: false, ...(buildId ? {build: {id: String(buildId)}} : {})});
 function seal(rows, provenance) {
   requireValue(rows.length > 0 && rows.length <= 500 && unique(rows.map(row => row.caseId)), 'Publication needs unique, nonempty bounded case scope.');
   const publication = Object.freeze(rows.map(row => Object.freeze({...row, outcome: outcomes[row.status], comment: row.comment ?? `Harness status=${row.status}; stability=${row.stability}; classification=${row.classification}`})));
@@ -47,6 +49,23 @@ export function prepareLegacyPublication(manifest, state) {
     return {caseId, status: statuses[item.status], stability: 'stable', classification};
   }), {kind: 'legacy-verification', manifest, state});
 }
+/** CI uses this build's observed CTRF verdicts and an explicit case/test/point mapping. */
+export function prepareCiPublication(report, mapping) {
+  requireValue(Array.isArray(report?.results?.tests) && mapping && typeof mapping === 'object' && !Array.isArray(mapping), 'CI publishing needs CTRF results and a case-to-test/point map.');
+  const tests = report.results.tests, rows = [], pointIds = {};
+  requireValue(tests.length <= 10000 && Object.keys(mapping).length <= 500, 'CI publication scope exceeds its limits.');
+  for (const [id, expected] of Object.entries(mapping)) {
+    const caseId = adoId(id);
+    requireValue(expected && Object.keys(expected).length === 2 && typeof expected.test === 'string' && expected.test.trim(), 'Every mapped CI case needs an exact CTRF test name and point ID.');
+    const matches = tests.filter(test => test.name === expected.test);
+    requireValue(matches.length === 1, `Missing or ambiguous CTRF test for Azure case ${caseId}.`);
+    const status = {passed: 'PASS', failed: 'FAIL', skipped: 'SKIPPED', pending: 'SKIPPED', other: 'NEEDS_REVIEW'}[matches[0].status];
+    requireValue(status && Object.hasOwn(outcomes, status), `Unsupported CTRF result for Azure case ${caseId}.`);
+    pointIds[caseId] = adoId(expected.pointId);
+    rows.push({caseId, status, stability: 'build', classification: 'ci-result'});
+  }
+  return {publication: seal(rows, {kind: 'ci', rows, pointIds}), pointIds};
+}
 
 export function createAdoTestManagement(client) {
   async function workItem(id) {
@@ -67,29 +86,85 @@ export function createAdoTestManagement(client) {
     const updates = [];
     // All preparatory reads happen before the first write; revision tests protect the gap.
     for (const id of ids) { const item = await workItem(id); updates.push({item, ...await prepare(item)}); }
-    const summary = {mode: 'dry-run', selected: ids.length, changes: updates.filter(row => row.ops.length).length};
+    const summary = {mode: 'dry-run', selected: ids.length, changes: updates.filter(row => row.ops.length).length,
+      items: updates.map(row => ({id: row.item.id, revision: row.item.rev, status: row.ops.length ? 'pending' : 'satisfied', changes: row.ops}))};
     if (!execute || !summary.changes) return {...summary, mode: execute ? 'no-op' : 'dry-run'};
-    const delivery = client.delivery(kind, execute);
-    try {
-      for (const update of updates) if (update.ops.length) await patchItem(delivery, update.item, update.ops, update.verify);
-      return {...summary, ...delivery.finish()};
-    } catch { throw delivery.incomplete(); }
+    let delivery, receipt;
+    for (const [index, update] of updates.entries()) if (update.ops.length) {
+      delivery ??= client.delivery(kind, execute);
+      receipt = delivery.receipt;
+      const row = summary.items[index];
+      try {
+        await patchItem(delivery, update.item, update.ops, update.verify);
+        row.status = 'completed';
+      } catch (error) {
+        row.status = error.delivery?.effect === 'not-executed' ? 'rejected' : 'uncertain';
+        row.reason = error.delivery?.diagnostic ?? error.message;
+        delivery.incomplete();
+        delivery = undefined;
+      }
+    }
+    delivery?.finish();
+    return {...summary, mode: summary.items.some(row => ['rejected', 'uncertain'].includes(row.status)) ? 'incomplete' : 'execute', receipt};
   }
-  return Object.freeze({
-    editCases: input => editAdoCases(client, workItem, input),
-    async publish({publication, planId, suiteId, pointIds = {}, execute = false, name, resumeRunId, onIdentity, onReceipt, points: providedPoints}) {
+  async function publish({publication, planId, suiteId, pointIds = {}, execute = false, name, resumeRunId, onIdentity, onReceipt, points: providedPoints, buildId, runKey}) {
       requireValue(publications.has(publication), 'Use a validated publication input.'); planId = adoId(planId); suiteId = adoId(suiteId);
+      if (buildId !== undefined) buildId = adoId(buildId);
+      if (runKey !== undefined) requireValue(!buildId && typeof runKey === 'string' && /^[a-z0-9][a-z0-9.-]{0,63}$/i.test(runKey), 'Supply a stable run key for a separate non-CI run.');
       requireValue(Object.keys(pointIds).every(id => publication.some(row => row.caseId === adoId(id))), 'Point selections contain cases outside publication scope.');
       const points = providedPoints ?? await client.list(`test/Plans/${planId}/Suites/${suiteId}/points?api-version=7.1`, 'offset');
+      const scope = [planId, suiteId, buildId ? `build-${buildId}` : runKey ?? null];
+      let prior;
+      if (!execute && name === undefined) {
+        prior = await client.savedDelivery('outcomes', scope);
+        if (prior) {
+          requireValue(publication.length === Object.keys(prior.selection).length && publication.every(row => Object.hasOwn(prior.selection, row.caseId))
+            && Object.entries(pointIds).every(([id, point]) => adoId(point) === prior.selection[id]), 'Test point scope changed. Use a new run key for a different scope.');
+          pointIds = prior.selection;
+        }
+      }
+      if (execute && name === undefined && resumeRunId === undefined) {
+        return client.resume('outcomes', scope, async (saved, save) => {
+          requireValue(!saved || publication.length === Object.keys(saved.selection).length && publication.every(row => Object.hasOwn(saved.selection, row.caseId))
+            && Object.entries(pointIds).every(([id, point]) => adoId(point) === saved.selection[id]), 'Test point scope changed. Use a new run key for a different scope.');
+          const selection = saved?.selection ?? Object.fromEntries((await publish({publication, planId, suiteId, pointIds, points, name: 'Preview'})).cases.map(row => [row.caseId, row.pointId]));
+          const createRoute = 'test/runs?api-version=7.1';
+          const requestFor = name => adoRequestFingerprint(createRoute, 'POST', createBody(name, planId, publication.map(item => selection[item.caseId]), buildId));
+          const legacy = !saved && !buildId && !runKey && client.previousReceipt('outcomes', events => events[0].sourceFingerprint === publications.get(publication)
+            && events.some(event => event.event === 'identified' && event.identity?.planId === planId && event.identity?.suiteId === suiteId)
+            && events.some(event => event.operation === 'create-run' && event.requestFingerprint === requestFor(`Harness delivery ${events[0].deliveryId}`)));
+          const row = saved ?? {name: buildId ? `Harness Test Plans build ${buildId} plan ${planId} suite ${suiteId}` : `Harness delivery ${legacy ? legacy.events[0].deliveryId : randomUUID()}`, selection,
+            ...(legacy ? {receipt: legacy.receipt} : {})};
+          const request = requestFor(row.name);
+          const events = row.receipt ? client.receiptEvents(row.receipt).filter(event => event.requestFingerprint === request) : [];
+          const acknowledged = events.findLast(event => event.event === 'acknowledged')?.identity?.runId;
+          if (!row.runId && acknowledged) row.runId = adoId(acknowledged);
+          const uncertain = events.some(event => event.event === 'dispatching') && events.at(-1)?.effect !== 'not-executed';
+          if (!row.runId && (buildId || uncertain)) {
+            const build = buildId ? `&buildUri=${encodeURIComponent(`vstfs:///Build/Build/${buildId}`)}` : '';
+            const runs = await client.list(`test/runs?planId=${planId}&includeRunDetails=true&api-version=7.1${build}`, 'offset');
+            const matches = runs.filter(run => run.name === row.name && adoId(run.plan?.id) === planId && (!buildId || String(run.build?.id) === String(buildId)));
+            requireValue(matches.length <= 1 && (matches.length === 1 || !uncertain), 'Test run creation is uncertain. Reconcile the original run before retrying.');
+            if (matches.length) row.runId = adoId(matches[0].id);
+          }
+          row.approved = publication.map(({caseId, outcome, comment}) => ({caseId, outcome, comment}));
+          save(row);
+          return publish({publication, planId, suiteId, pointIds: row.selection, points, execute, name: row.name, resumeRunId: row.runId, buildId,
+            onReceipt(receipt) {if (!row.runId) {row.receipt = receipt; save(row);}},
+            onIdentity({runId}) {row.runId = runId; save(row);}});
+        });
+      }
       requireValue(unique(points.map(point => adoId(point.id))), 'ADO returned duplicate points.');
       const rows = publication.map(row => {
         const candidates = points.filter(point => adoId(point.testCase?.id) === row.caseId);
         const selected = Object.hasOwn(pointIds, row.caseId) ? candidates.filter(point => adoId(point.id) === adoId(pointIds[row.caseId])) : candidates;
         requireValue(selected.length === 1, 'Missing or ambiguous ADO test point; configure an explicit point ID per case.');
-        return {...row, pointId: adoId(selected[0].id)};
+        return {...row, pointId: adoId(selected[0].id), configuration: selected[0].configuration ?? null};
       });
       requireValue(name === undefined || typeof name === 'string' && name.trim() && name.length <= 256 && !/[\r\n\0]/.test(name), 'Invalid ADO run name.');
-      if (!execute) return {mode: 'dry-run', cases: rows.map(({caseId, pointId, outcome}) => ({caseId, pointId, outcome}))};
+      if (!execute) return {mode: 'dry-run', planId, suiteId, cases: rows.map(({caseId, pointId, outcome, configuration, comment}) => ({caseId, pointId, outcome, configuration, comment})),
+        ...(prior?.approved ? {approvalRequired: rows.filter(row => !prior.approved.some(old => old.caseId === row.caseId && old.outcome === row.outcome && old.comment === row.comment)).map(row => row.caseId)} : {}),
+        omitted: points.filter(point => !rows.some(row => row.caseId === adoId(point.testCase.id))).map(point => ({caseId: adoId(point.testCase.id), pointId: adoId(point.id), reason: 'outside-publication'}))};
       const delivery = client.delivery('outcomes', execute, publications.get(publication)); let runId, adoptedCompleted = false;
       await onReceipt?.(delivery.receipt);
       delivery.identified({planId, suiteId});
@@ -104,22 +179,26 @@ export function createAdoTestManagement(client) {
       try {
         if (resumeRunId !== undefined) {
           runId = adoId(resumeRunId); const adopted = await client.read(`test/runs/${runId}?api-version=7.1`);
-          requireValue(adoId(adopted.id) === runId && adoId(adopted.plan?.id) === planId && adopted.name === name && adopted.isAutomated !== true && adopted.automated !== true, 'Adopted ADO run does not match the frozen publication identity.');
+          requireValue(adoId(adopted.id) === runId && adoId(adopted.plan?.id) === planId && adopted.name === name && (!buildId || String(adopted.build?.id) === String(buildId)) && adopted.isAutomated !== true && adopted.automated !== true, 'Adopted ADO run does not match the frozen publication identity.');
           adoptedCompleted = adopted.state === 'Completed';
         } else {
-          const run = await delivery.write('create-run', 'test/runs?api-version=7.1', {name: name ?? `Harness delivery ${delivery.id}`, plan: {id: String(planId)}, pointIds: rows.map(row => row.pointId), automated: false}, {method: 'POST', onIdentity});
+          const run = await delivery.write('create-run', 'test/runs?api-version=7.1', createBody(name ?? `Harness delivery ${delivery.id}`, planId, rows.map(row => row.pointId), buildId), {method: 'POST', onIdentity});
           runId = adoId(run.id);
         }
         delivery.identified({runId}); await onIdentity?.({runId});
         const before = await results();
         const body = rows.map(row => ({id: adoId(before.find(value => adoId(value.testPoint.id) === row.pointId).id), outcome: row.outcome, state: 'Completed', comment: row.comment}));
         const pointByResult = new Map(before.map(value => [adoId(value.id), adoId(value.testPoint.id)]));
+        const matches = (expected, actual) => adoId(actual.id) === expected.id && adoId(actual.testPoint.id) === pointByResult.get(expected.id)
+          && actual.outcome === expected.outcome && actual.state === expected.state && actual.comment === expected.comment;
         function verifyResults(after) {
-          requireValue(body.every(expected => after.some(actual => adoId(actual.id) === expected.id && adoId(actual.testPoint.id) === pointByResult.get(expected.id) && actual.outcome === expected.outcome && actual.state === expected.state && actual.comment === expected.comment)), 'Published result readback or identity association mismatch.');
+          requireValue(body.every(expected => after.some(actual => matches(expected, actual))), 'Published result readback or identity association mismatch.');
         }
         if (adoptedCompleted) {verifyResults(before); delivery.verified({runId, resultCount: body.length}); return {...delivery.finish(), runId, count: rows.length};}
-        await delivery.write('update-results', `test/runs/${runId}/results?api-version=7.1`, body);
-        verifyResults(await results());
+        const pending = body.filter(expected => !before.some(actual => matches(expected, actual)));
+        if (resumeRunId !== undefined) requireValue(pending.every(expected => !before.some(actual => adoId(actual.id) === expected.id && actual.state === 'Completed')),
+          'The saved run already contains a different completed result. Review the affected outcome before changing it.');
+        if (pending.length) {await delivery.write('update-results', `test/runs/${runId}/results?api-version=7.1`, pending); verifyResults(await results());}
         delivery.verified({runId, resultCount: body.length});
         await delivery.write('complete-run', `test/runs/${runId}?api-version=7.1`, {state: 'Completed'});
         const complete = await client.read(`test/runs/${runId}?api-version=7.1`);
@@ -127,13 +206,17 @@ export function createAdoTestManagement(client) {
         verifyResults(await results());
         delivery.verified({runId}); return {...delivery.finish(), runId, count: rows.length};
       } catch { throw delivery.incomplete(); }
-    },
+  }
+  return Object.freeze({
+    editCases: input => editAdoCases(client, workItem, input),
+    publish,
     async tag({ids, tag, execute = false}) {
       requireValue(typeof tag === 'string' && tag.trim() === tag && tag.length > 0 && tag.length <= 100 && !/[;\r\n]/.test(tag), 'Supply one nonempty bounded tag.');
       return updateItems('tags', ids, execute, item => {
         const tags = String(item.fields['System.Tags'] ?? '').split(';').map(value => value.trim()).filter(Boolean);
-        return {ops: tags.includes(tag) ? [] : [{op: 'add', path: '/fields/System.Tags', value: [...tags, tag].join('; ')}],
-          verify: after => [...tags, tag].every(value => String(after.fields['System.Tags'] ?? '').split(';').map(part => part.trim()).includes(value))};
+        const contains = (values, expected) => values.some(value => value.toLowerCase() === expected.toLowerCase());
+        return {ops: contains(tags, tag) ? [] : [{op: 'add', path: '/fields/System.Tags', value: [...tags, tag].join('; ')}],
+          verify: after => [...tags, tag].every(value => contains(String(after.fields['System.Tags'] ?? '').split(';').map(part => part.trim()), value))};
       });
     },
     async relink({ids, storyId, execute = false}) {

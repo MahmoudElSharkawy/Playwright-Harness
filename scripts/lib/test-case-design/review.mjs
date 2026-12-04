@@ -50,7 +50,7 @@ export function validateDesign(raw, state, requirements, {roots} = {}) {
   requireThat(Array.isArray(input.cases) && input.cases.length <= 500 && unique(input.cases.map(row => row.id)), 'Design needs distinct cases, at most 500.');
   for (const row of input.cases) {
     keys(row, ['id', 'proposedAction', 'title', 'prerequisites', 'testData', 'coverageReferences', 'testType', 'scenarioType', 'steps'], 'designed case');
-    requireThat(caseId(row.id) && ['Create', 'Update', 'Reuse unchanged'].includes(row.proposedAction) && (row.id.startsWith('NEW-') ? row.proposedAction === 'Create' : row.proposedAction !== 'Create'), 'Use stable NEW- IDs for creation and real ADO IDs for existing cases.');
+    requireThat(caseId(row.id) && ['Create', 'Update', 'Reuse unchanged', 'Link existing case'].includes(row.proposedAction) && (row.id.startsWith('NEW-') ? row.proposedAction === 'Create' : row.proposedAction !== 'Create'), 'Use stable NEW- IDs for creation and real ADO IDs for existing cases.');
     requireThat(!state.created?.[row.id], 'This temporary ID was already created; refresh and use its returned ADO ID.');
     for (const field of ['title', 'prerequisites', 'testData']) text(row[field], field);
     requireThat(row.title.length <= 255 && !/[\r\n]/.test(row.title), 'Case title exceeds ADO bounds.');
@@ -234,7 +234,9 @@ export function renderPublication(plan, state) {
       linkedStoryId: operation.relation ? plan.destination.storyId : null, sharedWith: operation.sharedWith};
   });
   const sections = ['## Publication preview', `**Destination:** ${cell(plan.destination.organizationUrl)} · ${cell(plan.destination.project)} · Story ${plan.destination.storyId}`, `**Selected cases:** ${plan.selected.map(cell).join(', ')}`];
+  if (plan.carried?.length) sections.push(`**Approval retained:** ${plan.carried.map(row => cell(row.caseId)).join(', ')}`);
   for (const operation of plan.operations) {
+    if (plan.carried?.some(row => row.caseId === operation.caseId)) continue;
     const before = operation.before?.fields ?? {}, changes = operation.changedFields ?? [];
     sections.push(`### Native changes: ${cell(operation.caseId)} — ${cell(operation.action)}`);
     const fields = ['System.Title', 'System.Description', 'System.Tags'].filter(name => changes.includes(name)).map(name => [labels[name], show(name === 'System.Description' ? description(before[name]) : before[name]), show(name === 'System.Description' ? description(operation.fields[name]) : operation.fields[name])]);
@@ -246,7 +248,7 @@ export function renderPublication(plan, state) {
     }
     const preparation = plan.preparationPreview.find(row => row.caseId === operation.caseId);
     if (preparation) sections.push('**Reviewed preparation:**\n\n' + table([['Action', 'Readiness expectation'], ['---', '---'], ...preparation.steps.map(step => [cell(step.action), cell(step.expected)])]));
-    sections.push(operation.relation ? `Creation links this case to Story ${plan.destination.storyId}.` : 'Existing relationships are preserved.');
+    sections.push(operation.relation ? `${operation.request ? 'Add Tested By link to' : 'Tested By link already exists for'} Story ${plan.destination.storyId}.` : 'Existing relationships are preserved.');
     if (operation.sharedWith.length) sections.push(`Also linked to stories: ${operation.sharedWith.join(', ')}.`);
   }
   sections.push('The exact immutable preview JSON retains native markup and request values. Review the changes in this Markdown file before approving that preview.');

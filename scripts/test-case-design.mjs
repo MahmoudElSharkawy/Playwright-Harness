@@ -15,7 +15,8 @@ const usage = `pom-harness test-case-design <prepare|read|review|edit|assess|rej
   reconcile --id <design> [--input <user-confirmed-id-json>]
   preview --id <design> [--selected <ID,ID>] [--fields <publication-fields-json>]
   handoff --id <design> [--selected <ID,ID>]
-  publish --id <design> --approval <exact-preview-fingerprint>
+  publish --id <design> --approval <exact-preview-fingerprint> [--selected <ID,ID>]
+  publish --id <design> --selected <previously-approved-IDs>
 All commands accept --format <json|compact>; json is the default.
 All state belongs to the consumer. Compact output supplies the chat summary and current reviewFile.
 Default JSON retains complete source, case details and renderings for explicit review/debugging.
@@ -25,7 +26,7 @@ Reconcile uncertain operations before resuming. This command never executes test
 try {
   const {roots, args} = projectArgument(), [command, ...rest] = args, options = {};
   if (['help', '--help'].includes(command)) {console.log(usage); process.exit(0);}
-  const allowed = {prepare: ['id', 'input'], review: ['id', 'input', 'notes'], edit: ['id', 'input', 'notes'], assess: ['id', 'input', 'notes'], read: ['id', 'notes'], reject: ['id'], discover: ['id', 'input'], reconcile: ['id', 'input'], preview: ['id', 'selected', 'fields'], publish: ['id', 'approval'], handoff: ['id', 'selected']}[command];
+  const allowed = {prepare: ['id', 'input'], review: ['id', 'input', 'notes'], edit: ['id', 'input', 'notes'], assess: ['id', 'input', 'notes'], read: ['id', 'notes'], reject: ['id'], discover: ['id', 'input'], reconcile: ['id', 'input'], preview: ['id', 'selected', 'fields'], publish: ['id', 'approval', 'selected'], handoff: ['id', 'selected']}[command];
   if (!allowed) throw new Error(usage);
   for (let index = 0; index < rest.length; index += 2) {
     const key = rest[index]?.replace(/^--/, '');
@@ -44,7 +45,7 @@ try {
   else if (command === 'read') result = designView(roots, options.id, undefined, {notes: options.notes});
   else if (command === 'discover') result = await discoverDesignCases(roots, readDesign(roots, options.id), input());
   else if (command === 'preview') result = await previewDesign(roots, options.id, {...selection, ...(options.fields ? {fields: readBounded(consumerPath(roots, options.fields))} : {})});
-  else if (command === 'publish') result = await publishDesign(roots, options.id, {approval: options.approval});
+  else if (command === 'publish') result = await publishDesign(roots, options.id, {approval: options.approval, ...selection});
   else if (command === 'reconcile') result = await reconcileDesign(roots, options.id, options.input ? {confirmation: input()} : {});
   else result = await designHandoff(roots, options.id, selection);
   console.log(JSON.stringify(options.format === 'compact' && command !== 'discover' ? compactDesignResult(result) : result, null, 2));

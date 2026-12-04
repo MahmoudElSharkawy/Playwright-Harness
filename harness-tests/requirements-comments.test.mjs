@@ -9,6 +9,7 @@ import {readStoryComments} from '../scripts/lib/requirements/sources.mjs';
 import {previewRequirementsComment, publishRequirementsComment, reconcileRequirementsComment} from '../scripts/lib/requirements/comments.mjs';
 import {digest, fingerprint} from '../scripts/lib/execution-core/data.mjs';
 import {normalizeParagraphSpacing} from '../scripts/lib/integrations/ado-html.mjs';
+import {adoRequestFingerprint} from '../scripts/lib/integrations/ado-client.mjs';
 
 async function setup(t) {
   const fixture = await adoFixture(t), {state} = fixture;
@@ -49,6 +50,21 @@ test('story capture automatically includes criteria/discussion, and acceptance s
   const plan = planningHandoff(f.roots, 'checkout'); assert.equal(plan.inventory, accepted.inventoryPath); assert.equal(plan.analysisInvocations, 1);
   assert.equal(plan.requirements.find(item => item.id === entry.id).disposition, 'accepted');
   assert.equal(plan.requirements.find(item => item.id === state.inventory.find(item => item.kind === 'discussion').id).disposition, 'needs-decision');
+});
+
+test('one comment approval survives an unrelated tag edit and an unselected attachment', async t => {
+  const f = await setup(t), options = {client: f.client};
+  const snapshot = await captureRequirements(f.roots, {...f.request, attachmentIds: []}, options);
+  prepareRequirements(f.roots, 'checkout', snapshot); bindChatReview(f.roots);
+  const preview = await previewRequirementsComment(f.roots, 'checkout', options);
+  const story = f.state.items.get(200);
+  story.rev++;
+  story.fields['System.Tags'] = 'unrelated';
+  story.relations.push({rel: 'AttachedFile', url: `${f.config.organizationUrl}/_apis/wit/attachments/aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee`});
+  const approval = {...options, approval: preview.fingerprint};
+  assert.equal((await publishRequirementsComment(f.roots, 'checkout', approval)).commentId, 2);
+  assert.equal((await publishRequirementsComment(f.roots, 'checkout', approval)).commentId, 2);
+  assert.equal(f.posts().length, 1);
 });
 
 test('ordinary ADO HTML intake preserves literal tags, plain titles and one layer of entity decoding', async t => {
@@ -357,9 +373,10 @@ const numericSeverityIcons = (html, hex = false) => html.replace(/[🔴🟠🔵]
 async function pendingLegacyComment(f, sent, stored, {acknowledged = true, receipt = false} = {}) {
   const {mode, differences, fingerprint: previousFingerprint, ...payload} = await previewRequirementsComment(f.roots, 'checkout', {client: f.client});
   payload.writes[0].body.text = sent;
-  const attempt = {version: 1, status: 'uncertain', plan: {...payload, fingerprint: fingerprint(payload)}, beforeIds: f.discussion.map(comment => comment.id), receipt: '.harness/state/integrations/legacy-comment.jsonl'};
+  const attempt = {version: 1, status: 'uncertain', plan: {...payload, fingerprint: fingerprint(payload)}, beforeIds: f.discussion.map(comment => comment.id), receipt: '.harness/state/integrations/aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee.jsonl'};
   if (acknowledged && !receipt) attempt.commentId = 2;
-  put(f.roots, attempt.receipt, JSON.stringify(receipt ? {event: 'acknowledged', operation: 'create-comment', identity: {commentId: 2}} : {event: 'authorized'}) + '\n');
+  const {route, method, body} = payload.writes[0];
+  put(f.roots, attempt.receipt, JSON.stringify(receipt ? {event: 'acknowledged', operation: 'create-comment', requestFingerprint: adoRequestFingerprint(route, method, body), identity: {commentId: 2}} : {event: 'authorized'}) + '\n');
   put(f.roots, '.harness/state/requirements/checkout/comment-attempt.json', attempt);
   f.discussion.push({id: 2, workItemId: 200, version: 1, text: stored, mentions: []});
   return attempt;

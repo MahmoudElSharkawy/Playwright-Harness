@@ -1,11 +1,26 @@
-import {mkdirSync, openSync, writeSync, fsyncSync, closeSync} from 'node:fs';
+import {mkdirSync, openSync, writeSync, fsyncSync, closeSync, existsSync, readFileSync, readdirSync} from 'node:fs';
 import {dirname} from 'node:path';
 import {randomUUID, createHash} from 'node:crypto';
 import {consumerPath} from '../consumer-paths.mjs';
 import {validateAdoConfiguration, requireValue, adoGuid} from './config.mjs';
+import {withTransition} from '../execute/lock.mjs';
+import {readOptional, writeJson} from '../execute/storage.mjs';
 
 const digest = value => createHash('sha256').update(value).digest('hex');
 export const adoRequestFingerprint = (route, method, body, raw = false) => digest(JSON.stringify({route, method, body: raw ? digest(body) : body}));
+export function adoReceiptEvents(roots, receipt) {
+  requireValue(/^\.harness\/state\/integrations\/[a-f\d-]{36}\.jsonl$/i.test(receipt), 'Invalid delivery receipt location.');
+  const file = consumerPath(roots, receipt);
+  if (!existsSync(file)) return [];
+  const bytes = readFileSync(file);
+  requireValue(bytes.length <= 2 * 1024 * 1024, 'Delivery receipt exceeds its bound.');
+  const lines = bytes.toString('utf8').split('\n');
+  return lines.flatMap((line, index) => {
+    if (!line && index === lines.length - 1) return [];
+    try {return [JSON.parse(line)];}
+    catch {requireValue(index === lines.length - 1, 'Delivery receipt is corrupt.'); return [];}
+  });
+}
 export class AdoError extends Error {
   constructor(code, status, {adoCode, fieldReference} = {}) {
     const hint = adoCode === 'TF401289' ? 'Creating tags requires Create tag definition permission and a supported access level; private-project Stakeholders cannot create tags. Delivery remains blocked until access is corrected.'
@@ -38,7 +53,7 @@ async function responseError(response, code, bound, route) {
 }
 
 /** ADO transport only; no application executor or host dependency. No write retries. */
-export function createAdoClient({configuration, roots, resolveCredential, fetchImpl = fetch}) {
+export function createAdoClient({configuration, roots, resolveCredential, fetchImpl = fetch, inventory}) {
   const config = validateAdoConfiguration(configuration);
   const base = `${config.organizationUrl}/${encodeURIComponent(config.project)}/_apis/`;
   function destination(route, projectLookup = false, teamLookup = false) {
@@ -167,7 +182,32 @@ export function createAdoClient({configuration, roots, resolveCredential, fetchI
   }
   const cache = new Map();
   const cached = (key, action) => {if (!cache.has(key)) {const pending = Promise.resolve().then(action); cache.set(key, pending); pending.catch(() => {if (cache.get(key) === pending) cache.delete(key);});} return cache.get(key);};
+  async function deliveryJournal(kind, scope) {
+    const project = await projectIdentity();
+    const key = digest(JSON.stringify({organization: config.organizationUrl, project: project.id.toLowerCase(), kind, scope}));
+    return {key, file: consumerPath(roots, `.harness/state/ado-delivery/${key}.json`)};
+  }
   return Object.freeze({configuration: config, read, list, delivery, projectIdentity, requireWorkItemProject,
+    receiptEvents: receipt => adoReceiptEvents(roots, receipt),
+    previousReceipt(kind, matches) {
+      const directory = '.harness/state/integrations', path = consumerPath(roots, directory);
+      if (!existsSync(path)) return undefined;
+      const files = readdirSync(path).filter(name => /^[a-f\d-]{36}\.jsonl$/i.test(name));
+      requireValue(files.length <= 10000, 'Review retained ADO receipts before starting another delivery.');
+      let newest;
+      for (const name of files) {
+        const receipt = `${directory}/${name}`, events = adoReceiptEvents(roots, receipt), first = events[0];
+        if (first?.kind === kind && first.destinationFingerprint === digest(base) && matches(events)
+          && (!newest || first.at >= newest.events[0].at)) newest = {receipt, events};
+      }
+      return newest;
+    },
+    async savedDelivery(kind, scope) {return readOptional((await deliveryJournal(kind, scope)).file, 8 * 1024 * 1024);},
+    async resume(kind, scope, action) {
+      consumerPath(roots, '.harness/state/integrations');
+      const {key, file} = await deliveryJournal(kind, scope);
+      return withTransition(roots, () => action(readOptional(file, 8 * 1024 * 1024), value => writeJson(file, value, {maximum: 8 * 1024 * 1024, maxNodes: 300000, compact: true})), {key: `ado-${key.slice(0, 32)}`, ...(inventory ? {inventory} : {})});
+    },
     async projectTeams() {const project = await projectIdentity(); return list(`projects/${project.id}/teams?api-version=7.1`, 'offset', true);},
     async teamMembers(teamId) {requireValue(adoGuid(teamId), 'Invalid ADO team identity.'); const project = await projectIdentity(); return list(`projects/${project.id}/teams/${teamId}/members?api-version=7.1`, 'offset', true);},
     cachedRead: route => cached(`read:${route}`, () => read(route)),

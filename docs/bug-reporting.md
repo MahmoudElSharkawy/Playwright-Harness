@@ -75,6 +75,9 @@ screenshot. Missing evidence is a gap, never a reason to fabricate an attachment
 
 ## Review screenshot pairs
 
+An upload-eligible raw screenshot with confirmed privacy and relevance can be
+attached directly. Use a reviewed pair when annotation helps explain the defect.
+
 For an eligible screenshot, deterministic HTML/CSS rendering adds a readable
 summary, expected/actual labels and a red defect highlight to a separate image.
 An optional green comparison must also be evidence-backed. Relative coordinates
