@@ -15,7 +15,7 @@ Local automation does not require Azure DevOps.
 
 Open your project and ask:
 
-> Install the harness from https://github.com/MahmoudElSharkawy/Playwright-Harness.
+> Install the harness from https://github.com/iTestFlow/iTestFlow-Harness.
 
 The agent follows the [installation protocol](../README.md#for-ai-agents): resolve
 one release tag, download its archive and checksum, verify the checksum, then run
@@ -34,7 +34,7 @@ See [configuration](configuration.md) for complete examples.
 ## Install manually
 
 Download `playwright-pom-harness-<version>.tgz` and its `.sha256` from the same
-[release tag](https://github.com/MahmoudElSharkawy/Playwright-Harness/releases/latest).
+[release tag](https://github.com/iTestFlow/iTestFlow-Harness/releases/latest).
 Verify the archive against the checksum, then run from your project:
 
 ```sh

@@ -96,7 +96,7 @@ setup does not enable them.
 
 You need **Node 24**, git, and Claude Code or Codex. Open your project and ask:
 
-1. **"Install the harness from https://github.com/MahmoudElSharkawy/Playwright-Harness."**
+1. **"Install the harness from https://github.com/iTestFlow/iTestFlow-Harness."**
    The agent resolves one release, verifies its checksum and runs setup. Review
    the diff. Reload skills in Claude Code or restart Codex if discovery needs refreshing.
    After installation, set up [ChaosEngine Core](https://github.com/ShaftHQ/chaosengine-harness#quick-start)
@@ -108,7 +108,7 @@ You need **Node 24**, git, and Claude Code or Codex. Open your project and ask:
 3. **Choose a workflow below.** The agent uses the matching skills and configured targets.
 
 Without AI, download the archive and checksum from the
-[latest release](https://github.com/MahmoudElSharkawy/Playwright-Harness/releases/latest),
+[latest release](https://github.com/iTestFlow/iTestFlow-Harness/releases/latest),
 verify them, then run from your project:
 
 ```sh
@@ -217,7 +217,7 @@ See [security](SECURITY.md), [provenance](docs/PROVENANCE.md), and the
 
 Use [Contributing](docs/contributing.md) for package checks and harness regression
 tests, and [Releasing](docs/RELEASING.md) for the validated archive and release
-procedure. The [latest release](https://github.com/MahmoudElSharkawy/Playwright-Harness/releases/latest)
+procedure. The [latest release](https://github.com/iTestFlow/iTestFlow-Harness/releases/latest)
 contains the install archive and its checksum.
 
 ## For AI agents
@@ -228,11 +228,11 @@ contains the install archive and its checksum.
 Once installed, follow the `harness-setup` skill. To install or update:
 
 1. Resolve "latest" to one release tag: `tag_name` from
-   `https://api.github.com/repos/MahmoudElSharkawy/Playwright-Harness/releases/latest`,
+   `https://api.github.com/repos/iTestFlow/iTestFlow-Harness/releases/latest`,
    or the tag the user named.
 2. From that same tag, download `playwright-pom-harness-<version>.tgz` and
    `playwright-pom-harness-<version>.tgz.sha256` into the project folder:
-   `https://github.com/MahmoudElSharkawy/Playwright-Harness/releases/download/<tag>/<file>`.
+   `https://github.com/iTestFlow/iTestFlow-Harness/releases/download/<tag>/<file>`.
 3. Verify the archive's SHA-256 against the `.sha256` file.
 4. From the project folder, run `npx --yes --package "<absolute path to the .tgz>" pom-harness setup`.
    Never use a bare path.
