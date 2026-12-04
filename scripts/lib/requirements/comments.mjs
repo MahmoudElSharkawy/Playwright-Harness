@@ -161,7 +161,9 @@ export async function publishRequirementsComment(roots, id, {approval, ...option
       writeJson(path, {...attempt, status: 'completed', result}); return result;
     } catch (error) {
       attempt.status = error.delivery?.effect === 'not-executed' ? 'not-executed' : 'uncertain'; writeJson(path, attempt);
-      return {mode: attempt.status, fingerprint: plan.fingerprint, receipt: delivery.receipt, detail: 'Inspect/reconcile this durable attempt before another delivery. No automatic retry.'};
+      return {mode: attempt.status, fingerprint: plan.fingerprint, receipt: delivery.receipt,
+        ...(attempt.commentId ? {commentId: attempt.commentId, url: plan.url + '?discussionId=' + attempt.commentId} : {}),
+        detail: error.delivery?.diagnostic ?? (error.code ? 'Comment readback or local receipt failed. Reconcile this attempt.' : error.message)};
     }
   } finally {release();}
 }

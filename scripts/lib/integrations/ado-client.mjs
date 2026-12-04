@@ -177,7 +177,12 @@ export function createAdoClient({configuration, roots, resolveCredential, fetchI
         record({event: 'identified', identity});
       },
       finish() { requireValue(!stopped, 'Cannot complete a stopped ADO delivery.'); record({event: 'completed'}); stopped = true; return {mode: 'execute', receipt}; },
-      incomplete() { stopped = true; record({event: 'verification-incomplete'}); return new Error(`ADO verification incomplete; inspect receipt ${receipt}. Reconcile before another delivery.`); }
+      incomplete(error, identity) {
+        stopped = true;
+        record({event: 'verification-incomplete', ...(identity ? {identity} : {})});
+        const reason = error?.delivery?.diagnostic ?? (error instanceof AdoError || error && !error.code && !error.delivery ? error.message : '');
+        return new Error(`ADO verification incomplete; inspect receipt ${receipt}.${identity ? ` Saved ${Object.entries(identity).map(([key, value]) => `${key}=${value}`).join(', ')}.` : ''}${reason ? ` ${reason}` : ''} Reconcile before another delivery.`);
+      }
     });
   }
   const cache = new Map();

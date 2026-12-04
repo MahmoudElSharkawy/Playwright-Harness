@@ -1,7 +1,7 @@
 import {retainAssessment} from './fixtures/design-review.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {readFileSync, writeFileSync} from 'node:fs';
+import {readFileSync, writeFileSync, unlinkSync} from 'node:fs';
 import {join} from 'node:path';
 import {pathToFileURL} from 'node:url';
 import {fingerprint} from '../scripts/lib/execution-core/data.mjs';
@@ -352,6 +352,7 @@ test('generated timestamps recover one saved case and carry approval for five un
   };
   const first = await publishDesign(f.roots, 'login', approved);
   assert.equal(first.outcomes[0].status, 'uncertain'); assert.equal(f.control.writes, 1);
+  unlinkSync(join(f.roots.projectRoot, first.outcomes[0].receipt));
   f.control.loseCreate = false; f.control.beforeWrite = null;
   const reconciled = await reconcileDesign(f.roots, 'login', {...options, confirmation: confirmation(preview.fingerprint)});
   assert.equal(reconciled.outcomes[0].adoId, 800);

@@ -136,10 +136,12 @@ export function createAdoTestManagement(client) {
           const row = saved ?? {name: buildId ? `Harness Test Plans build ${buildId} plan ${planId} suite ${suiteId}` : `Harness delivery ${legacy ? legacy.events[0].deliveryId : randomUUID()}`, selection,
             ...(legacy ? {receipt: legacy.receipt} : {})};
           const request = requestFor(row.name);
-          const events = row.receipt ? client.receiptEvents(row.receipt).filter(event => event.requestFingerprint === request) : [];
+          const receipt = row.receipt ? client.receiptEvents(row.receipt) : [];
+          const events = receipt.filter(event => event.requestFingerprint === request);
           const acknowledged = events.findLast(event => event.event === 'acknowledged')?.identity?.runId;
           if (!row.runId && acknowledged) row.runId = adoId(acknowledged);
-          const uncertain = events.some(event => event.event === 'dispatching') && events.at(-1)?.effect !== 'not-executed';
+          const uncertain = Boolean(row.receipt && !receipt.length)
+            || events.some(event => event.event === 'dispatching') && events.at(-1)?.effect !== 'not-executed';
           if (!row.runId && (buildId || uncertain)) {
             const build = buildId ? `&buildUri=${encodeURIComponent(`vstfs:///Build/Build/${buildId}`)}` : '';
             const runs = await client.list(`test/runs?planId=${planId}&includeRunDetails=true&api-version=7.1${build}`, 'offset');
@@ -205,7 +207,7 @@ export function createAdoTestManagement(client) {
         requireValue(adoId(complete.id) === runId && complete.state === 'Completed', 'ADO run completion did not verify.');
         verifyResults(await results());
         delivery.verified({runId}); return {...delivery.finish(), runId, count: rows.length};
-      } catch { throw delivery.incomplete(); }
+      } catch (error) {throw delivery.incomplete(error, runId ? {runId} : undefined);}
   }
   return Object.freeze({
     editCases: input => editAdoCases(client, workItem, input),

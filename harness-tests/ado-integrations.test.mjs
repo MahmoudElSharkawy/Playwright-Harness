@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {writeFileSync, readFileSync, mkdirSync, symlinkSync, existsSync} from 'node:fs';
+import {writeFileSync, readFileSync, mkdirSync, symlinkSync, existsSync, unlinkSync} from 'node:fs';
 import {dirname, join} from 'node:path';
 import {spawnSync} from 'node:child_process';
 import {adoFixture, xml} from './fixtures/ado.mjs';
@@ -329,7 +329,7 @@ test('PR recovery uses the acknowledged ID without a new create or approval', as
   const adapter = createAdoSourceControl(f.client);
   assert.equal((await adapter.createPullRequest(input)).description, input.description);
   f.state.fault = ({path, send}) => {if (path.endsWith('/pullrequests/77')) {send({}, 503); return true;}};
-  await assert.rejects(adapter.createPullRequest({...input, execute: true}), /incomplete/);
+  await assert.rejects(adapter.createPullRequest({...input, execute: true}), /incomplete.*pullRequestId=77.*HTTP 503/);
   f.state.fault = undefined;
   const resumes = await Promise.all([createAdoSourceControl(f.client), createAdoSourceControl(f.client)].map(adapter => adapter.createPullRequest({...input, execute: true})));
   assert.deepEqual(resumes.map(result => result.id), [77, 77]);
@@ -339,6 +339,7 @@ test('automatic result publication recovers a lost create response and writes on
   const f = await adoFixture(t);
   f.state.afterRunCreate = ({res}) => res.destroy();
   await assert.rejects(publish(f, {execute: true}), /incomplete/);
+  unlinkSync(join(f.roots.projectRoot, '.harness/state/integrations', f.receipts()[0][0].deliveryId + '.jsonl'));
   f.state.afterRunCreate = undefined;
   Object.assign(f.state.results[0], {state: 'Completed', outcome: publication()[0].outcome, comment: publication()[0].comment});
   assert.equal((await publish(f, {execute: true})).runId, 55);
@@ -505,8 +506,13 @@ test('acknowledged work-item write with wrong readback stays incomplete', async 
 });
 test('lost PR response records uncertainty and never issues a second create', async t => {
   const f = await adoFixture(t); f.state.fault = ({path, req, res}) => {if (path.endsWith('/pullrequests') && req.method === 'POST') {res.destroy(); return true;}};
-  await assert.rejects(createAdoSourceControl(f.client).createPullRequest({repository: 'harness', source: 'feature/synthetic', title: 'Synthetic', description: 'Synthetic', execute: true}), /incomplete/);
+  const input = {repository: 'harness', source: 'feature/synthetic', title: 'Synthetic', description: 'Synthetic', execute: true};
+  await assert.rejects(createAdoSourceControl(f.client).createPullRequest(input), /incomplete/);
   assert.equal(writes(f).length, 1); assert(f.receipts()[0].some(event => event.effect === 'uncertain'));
+  unlinkSync(join(f.roots.projectRoot, '.harness/state/integrations', f.receipts()[0][0].deliveryId + '.jsonl'));
+  f.state.fault = undefined;
+  await assert.rejects(createAdoSourceControl(f.client).createPullRequest(input), /uncertain/);
+  assert.equal(writes(f).length, 1);
 });
 test('consumer fetch rejects conflicting destination and escaping output before filesystem writes', async t => {
   const f = await adoFixture(t); configure(f);

@@ -1,5 +1,4 @@
-import {existsSync, readFileSync} from 'node:fs';
-import {consumerPath} from '../consumer-paths.mjs';
+import {existsSync} from 'node:fs';
 import {fingerprint, keys, requireThat} from '../execution-core/data.mjs';
 import {readBounded, writeJson} from '../execute/storage.mjs';
 import {requirementsClient} from '../requirements/sources.mjs';
@@ -179,14 +178,10 @@ export async function publishDesign(roots, designId, options = {}) {
   } finally {release();}
 }
 
-function receiptIdentity(roots, outcome, operation, approval) {
+function receiptIdentity(client, outcome, operation, approval) {
   if (!outcome.receipt) return null;
-  requireThat(/^\.harness\/state\/integrations\/[a-f\d-]{36}\.jsonl$/i.test(outcome.receipt), 'Invalid delivery receipt location.');
-  const bytes = readFileSync(consumerPath(roots, outcome.receipt), 'utf8'); requireThat(Buffer.byteLength(bytes) <= 2 * 1024 * 1024, 'Receipt exceeds bound.');
-  const lines = bytes.trimEnd().split('\n'), events = [];
-  for (const [index, line] of lines.entries()) {
-    try {events.push(JSON.parse(line));} catch {requireThat(index === lines.length - 1 && !bytes.endsWith('\n'), 'Delivery receipt is corrupt.');}
-  }
+  const events = client.receiptEvents(outcome.receipt);
+  if (!events.length) return null;
   requireThat(events[0]?.event === 'authorized' && events[0].sourceFingerprint === approval && events[0].kind === 'case-design', 'Receipt does not match this approved delivery.');
   const expected = adoRequestFingerprint(operation.request.route, operation.request.method, operation.request.body);
   requireThat(events.some(event => event.event === 'prepared' && event.requestFingerprint === expected) && events.filter(event => event.requestFingerprint).every(event => event.requestFingerprint === expected), 'Receipt request fingerprint differs from approved intent.');
@@ -211,7 +206,7 @@ export async function reconcileDesign(roots, designId, options = {}) {
       const outcome = state.delivery.outcomes[index];
       if (['pending', 'failed'].includes(outcome.status)) continue;
       try {
-        const acknowledged = operation.request ? receiptIdentity(roots, outcome, operation, outcome.approval ?? plan.fingerprint) : undefined;
+        const acknowledged = operation.request ? receiptIdentity(client, outcome, operation, outcome.approval ?? plan.fingerprint) : undefined;
         const selected = confirmation?.caseId === operation.caseId ? adoId(confirmation.adoId) : undefined;
         requireThat(!acknowledged || [outcome.adoId, selected].every(value => !value || value === acknowledged), 'The selected or saved ADO ID conflicts with the acknowledged ID.');
         const known = outcome.adoId || acknowledged || operation.adoId;

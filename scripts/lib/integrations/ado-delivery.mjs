@@ -35,8 +35,10 @@ export function createAdoSourceControl(client) {
       const result = (mode, id, receipt) => ({mode, id, ...(receipt ? {receipt} : {}), url: `${client.configuration.organizationUrl}/${encodeURIComponent(client.configuration.project)}/_git/${encodeURIComponent(repo.name)}/pullrequest/${id}`});
       const legacy = !saved && client.previousReceipt('pull-request', events => events.some(event => event.requestFingerprint === request && event.operation === 'create-pull-request'));
       const priorReceipt = saved?.receipt ?? (legacy ? legacy.receipt : null);
-      const evidence = priorReceipt ? (legacy ? legacy.events : client.receiptEvents(priorReceipt)).filter(event => event.requestFingerprint === (saved?.request ?? request)) : [];
-      const uncertain = evidence.some(event => event.event === 'dispatching') && evidence.at(-1)?.effect !== 'not-executed';
+      const receipt = priorReceipt ? legacy ? legacy.events : client.receiptEvents(priorReceipt) : [];
+      const evidence = receipt.filter(event => event.requestFingerprint === (saved?.request ?? request));
+      const uncertain = Boolean(priorReceipt && !receipt.length)
+        || evidence.some(event => event.event === 'dispatching') && evidence.at(-1)?.effect !== 'not-executed';
       requireValue(!saved || saved.request === request || !saved.id && !uncertain, 'PR content changed. Resolve the original creation for these branches first.');
       const acknowledged = saved?.id ?? evidence.findLast(event => event.event === 'acknowledged')?.identity?.pullRequestId;
       if (acknowledged) {
@@ -56,15 +58,16 @@ export function createAdoSourceControl(client) {
       const delivery = client.delivery('pull-request', execute, request);
       delivery.identified({repositoryId: repo.id});
       save({request, receipt: delivery.receipt});
+      let id;
       try {
         const pr = await delivery.write('create-pull-request', route, body, {method: 'POST'});
-        const id = adoId(pr.pullRequestId);
+        id = adoId(pr.pullRequestId);
         save({request, id, receipt: delivery.receipt});
         delivery.identified({pullRequestId: id});
         await verify(id);
         delivery.verified({pullRequestId: id});
         return result(delivery.finish().mode, id, delivery.receipt);
-      } catch (error) {const incomplete = delivery.incomplete(); throw error.delivery?.diagnostic ? error : incomplete;}
+      } catch (error) {throw delivery.incomplete(error, id ? {pullRequestId: id} : undefined);}
     });
   }});
 }
