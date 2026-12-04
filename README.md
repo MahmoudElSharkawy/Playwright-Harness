@@ -106,6 +106,11 @@ You need **Node 24**, git, and Claude Code or Codex. Open your project and ask:
    The agent asks whether runs may change data in each environment, records the
    approved modes, and adds empty `.env` keys for you to fill in.
 3. **Choose a workflow below.** The agent uses the matching skills and configured targets.
+4. **"Update the harness to the latest release and preserve my project customizations."**
+   Use this if the harness is already installed. To target a specific version,
+   replace `the latest release` with the release tag. Review the diff and confirm
+   readiness with `npx --no pom-harness check`. See the
+   [upgrade and rollback guide](docs/getting-started.md#update-recover-and-roll-back).
 
 Without AI, download the archive and checksum from the
 [latest release](https://github.com/iTestFlow/iTestFlow-Harness/releases/latest),
@@ -119,7 +124,6 @@ npx --no pom-harness check
 Teammates and CI use `npm ci` to install the committed archive and restore skill
 links. Follow the [selective Git ignore policy](docs/getting-started.md#selective-git-ignore-policy)
 to share required `.harness/` inputs while ignoring local output.
-For updates, ask **"Update the harness and preserve my project customizations."**
 See [getting started](docs/getting-started.md) for installation details, readiness,
 conflict recovery and rollback.
 
