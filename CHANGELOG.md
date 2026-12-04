@@ -6,8 +6,7 @@
 
 ### Upgrade actions
 
-- Download the 4.6.1 archive and checksum from the same release, verify SHA-256,
-  and re-run setup in each consumer project.
+- Download the 4.6.1 archive and checksum from the same release, verify SHA-256, and re-run setup in each consumer project.
 
 ### Changes
 
