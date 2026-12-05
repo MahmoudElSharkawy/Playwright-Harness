@@ -6,6 +6,7 @@ import {parameterizedText, parseStepsXml, htmlToText} from './ado-steps.mjs';
 import {normalizeParagraphSpacing, plainHtmlParagraphs} from './ado-html.mjs';
 import {escapeHtml} from '../requirements/review.mjs';
 import {TEST_TYPES, SCENARIO_TYPES, preparationSteps} from '../test-case-design/review.mjs';
+import {adoTestCaseType} from './ado-source.mjs';
 
 const FIELDS = ['System.Title', 'System.Description', 'Microsoft.VSTS.TCM.Steps'];
 const CLASSIFICATIONS = new Set([...TEST_TYPES, ...SCENARIO_TYPES].map(value => value.toLowerCase()));
@@ -46,7 +47,7 @@ function publicationFields(client, schema, overrides, before, project) {
   return {values, missing, metadata: {overrides, schema: schema.filter(field => field.alwaysRequired || Object.hasOwn(values, field.referenceName)).sort((a, b) => a.referenceName.localeCompare(b.referenceName)), limitations: ['Conditional rules, identities and paths require current server-side validation.']}};
 }
 
-function validatedDefaults(schema, fields, item, before) {
+function validatedDefaults(schema, fields, item, before, approvedDefaults = {}) {
   requireThat(item?.fields && typeof item.fields === 'object' && !Array.isArray(item.fields), 'ADO server validation returned incomplete Test Case fields.');
   for (const [name, value] of Object.entries(fields)) {
     requireThat(matchesField(schema, name, value, item.fields[name]), `ADO server validation changed requested field ${name}; review the field choice before publication.`);
@@ -63,7 +64,7 @@ function validatedDefaults(schema, fields, item, before) {
     }
     if (value === undefined || value === null) continue;
     requireThat(validFieldType(spec, value), `ADO server validation returned an unsupported value for ${name}.`);
-    defaults[name] = value;
+    defaults[name] = generatedCaseDate(schema, name, approvedDefaults[name], value, item.fields) ? approvedDefaults[name] : value;
   }
   return {defaults, preserved: preserved.sort()};
 }
@@ -76,6 +77,13 @@ function matchesField(schema, name, expected, actual) {
   }
   const spec = !FIELDS.includes(name) && schema?.find(field => field.referenceName === name);
   return Boolean(spec && equivalentFieldValue(spec, expected, actual));
+}
+// Only an omitted DateTime placeholder that resolves to Azure's actual commit clock is volatile.
+export function generatedCaseDate(schema, name, expected, actual, fields) {
+  const spec = schema?.find(field => field.referenceName === name);
+  if (spec?.type?.toLowerCase() !== 'datetime' || !/^0001-01-01(?:T00:00:00(?:\.0+)?Z)?$/.test(expected) || !validFieldType(spec, actual)) return false;
+  const instant = Date.parse(actual);
+  return instant > Date.parse('0001-01-01T00:00:00Z') && ['System.CreatedDate', 'System.ChangedDate'].some(clock => instant === Date.parse(fields[clock]));
 }
 function steps(row, preparation, old) {
   const setup = preparationSteps(row, preparation), desired = [...setup, ...row.steps];
@@ -125,13 +133,13 @@ function description(row, storyId, old) {
   const [paragraph] = markerless;
   return before.slice(0, paragraph.start) + block + before.slice(paragraph.end);
 }
-export async function prepareCaseOperation(client, state, row, {validate = true, fields: overrides = {}} = {}) {
+export async function prepareCaseOperation(client, state, row, {validate = true, fields: overrides = {}, approvedDefaults} = {}) {
   const captured = state.evidence.existing.find(item => String(item.id) === row.id), preparation = state.draft.preparations.find(item => item.caseId === row.id);
   const project = await client.projectIdentity(), storyId = state.evidence.requirements.origin.storyId;
   let before = null, type;
   if (captured) {
     before = await client.read(`wit/workitems/${adoId(row.id)}?$expand=relations&api-version=7.1`); await client.requireWorkItemProject(before);
-    requireThat(before.rev === captured.rev && fingerprint(before.fields) === fingerprint(captured.fields) && fingerprint(before.relations ?? []) === fingerprint(captured.relations ?? []), 'Existing case changed; recapture and renew approval.');
+    if (row.proposedAction !== 'Link existing case') requireThat(before.rev === captured.rev && fingerprint(before.fields) === fingerprint(captured.fields) && fingerprint(before.relations ?? []) === fingerprint(captured.relations ?? []), 'Existing case changed; recapture and renew approval.');
     type = before.fields['System.WorkItemType'];
   } else {
     const category = await client.read('wit/workitemtypecategories/Microsoft.TestCaseCategory?api-version=7.1');
@@ -139,6 +147,17 @@ export async function prepareCaseOperation(client, state, row, {validate = true,
     type = category.defaultWorkItemType.name;
   }
   const identity = fingerprint({consumer: state.consumer, proposal: state.proposal, caseId: row.id});
+  const storyRelation = {rel: 'Microsoft.VSTS.Common.TestedBy-Reverse', url: `${client.configuration.organizationUrl}/_apis/wit/workitems/${storyId}`};
+  if (row.proposedAction === 'Link existing case') {
+    requireThat(before && await adoTestCaseType(client).then(isCase => isCase(type)), 'Linking needs a captured work item in the test-case category.');
+    requireThat(Object.keys(overrides).length === 0, 'Link existing case changes only the story relationship.');
+    const related = (before.relations ?? []).filter(link => link.rel === storyRelation.rel).map(link => workItemLinkId(link.url, client.configuration.organizationUrl, project));
+    const request = related.includes(storyId) ? null : {route: `wit/workitems/${before.id}?api-version=7.1`, method: 'PATCH',
+      body: [{op: 'test', path: '/rev', value: before.rev}, {op: 'add', path: '/relations/-', value: storyRelation}]};
+    if (validate && request) await client.validateWorkItemUpdate(before.id, request.body);
+    return {caseId: row.id, identity, action: row.proposedAction, adoId: before.id, revision: before.rev, before, type, fields: before.fields,
+      relation: storyRelation, request, changedFields: [], sharedWith: related.filter(id => id && id !== storyId)};
+  }
   const fields = {'System.Title': row.title, 'System.Description': description(row, storyId, before), 'Microsoft.VSTS.TCM.Steps': steps(row, preparation, before)};
   const capabilities = await caseCapabilities(client, type, {write: row.proposedAction !== 'Reuse unchanged'}), extra = publicationFields(client, capabilities, overrides, before, project);
   Object.assign(fields, extra.values);
@@ -168,7 +187,7 @@ export async function prepareCaseOperation(client, state, row, {validate = true,
       if (extra.missing.length && error.code === 'request-rejected' && [400, 422].includes(error.status)) throw Object.assign(new Error(`ADO server validation rejected required Test Case fields: ${extra.missing.join('; ')}.`), {fieldProblems: extra.missing});
       throw new Error(`ADO server validation rejected Test Case ${row.id}; check field values, identities, paths and conditional rules. ${error.message}`);
     }
-    Object.assign(extra.metadata, validatedDefaults(capabilities, fields, validated, before));
+    Object.assign(extra.metadata, validatedDefaults(capabilities, fields, validated, before, approvedDefaults));
     extra.metadata.schema = capabilities.filter(field => field.alwaysRequired || Object.hasOwn(fields, field.referenceName) || Object.hasOwn(extra.metadata.defaults, field.referenceName) || extra.metadata.preserved.includes(field.referenceName)).sort((a, b) => a.referenceName.localeCompare(b.referenceName));
   }
   return {caseId: row.id, identity, action: row.proposedAction, adoId: before?.id ?? null, revision: before?.rev ?? null, before, sharedWith, fields, relation, request, changedFields: different, type, publicationFields: extra.metadata};
@@ -177,6 +196,23 @@ export async function prepareCaseOperation(client, state, row, {validate = true,
 export async function verifyCaseOperation(client, operation, id, {historical = false} = {}) {
   const item = await client.read(`wit/workitems/${adoId(id)}?$expand=relations&api-version=7.1`); await client.requireWorkItemProject(item);
   requireThat(item.id === id && Number.isInteger(item.rev) && (operation.adoId === null || operation.adoId === id), 'Case readback identity is incomplete or differs from the approved target.');
+  const project = await client.projectIdentity();
+  const hasLink = target => {
+    const story = workItemLinkId(operation.relation.url, client.configuration.organizationUrl, project);
+    return story && (target.relations ?? []).some(relation => relation.rel === operation.relation.rel && workItemLinkId(relation.url, client.configuration.organizationUrl, project) === story);
+  };
+  const verifyStoryLink = async () => {
+    const storyId = workItemLinkId(operation.relation.url, client.configuration.organizationUrl, project);
+    const story = await client.read(`wit/workitems/${adoId(storyId)}?$expand=relations&api-version=7.1`);
+    await client.requireWorkItemProject(story);
+    requireThat(story.id === storyId && (story.relations ?? []).some(link => link.rel === 'Microsoft.VSTS.Common.TestedBy-Forward'
+      && workItemLinkId(link.url, client.configuration.organizationUrl, project) === id), 'Story readback lacks its Tested By link to the approved case.');
+  };
+  if (operation.action === 'Link existing case') {
+    requireThat(item.fields['System.WorkItemType'] === operation.type && hasLink(item), 'Existing case link did not verify.');
+    await verifyStoryLink();
+    return item;
+  }
   if (operation.action === 'Reuse unchanged') {
     requireThat(item.rev === operation.revision && fingerprint(item.fields) === fingerprint(operation.fields) && fingerprint(item.relations ?? []) === fingerprint(operation.before.relations ?? []), 'Reused case changed.'); return item;
   }
@@ -190,9 +226,11 @@ export async function verifyCaseOperation(client, operation, id, {historical = f
   const schema = operation.publicationFields?.schema;
   requireThat(expected.every(([name, value]) => matchesField(schema, name, value, revision.fields[name])), 'Readback differs from the approved native fields.');
   requireThat(expected.every(([name, value]) => matchesField(schema, name, value, item.fields[name])), 'Case changed after the approved operation; revalidate affected coverage.');
-  requireThat(Object.entries(operation.publicationFields?.defaults ?? {}).every(([name, value]) => matchesField(schema, name, value, revision.fields[name]) && matchesField(schema, name, value, item.fields[name])), 'Readback differs from the approved server-default fields.');
+  requireThat(Object.entries(operation.publicationFields?.defaults ?? {}).every(([name, value]) =>
+    (matchesField(schema, name, value, revision.fields[name]) || generatedCaseDate(schema, name, value, revision.fields[name], revision.fields))
+      && matchesField(schema, name, revision.fields[name], item.fields[name])), 'Readback differs from the approved server-default fields.');
   requireThat((operation.publicationFields?.preserved ?? []).every(name => operation.before && Object.hasOwn(operation.before.fields, name) && Object.hasOwn(revision.fields, name) && Object.hasOwn(item.fields, name) && matchesField(schema, name, operation.before.fields[name], revision.fields[name]) && matchesField(schema, name, operation.before.fields[name], item.fields[name])), 'Readback changed an unrequested preserved field; retain uncertainty and review the native change.');
-  if (operation.relation) requireThat([revision, item].every(target => (target.relations ?? []).some(relation => relation.rel === operation.relation.rel && relation.url.toLowerCase() === operation.relation.url.toLowerCase())), 'Created case lacks the approved story relation.');
+  if (operation.relation) {requireThat([revision, item].every(hasLink), 'Created case lacks the approved story relation.'); await verifyStoryLink();}
   if (operation.before) requireThat(fingerprint(item.relations ?? []) === fingerprint(operation.before.relations ?? []), 'Existing case relationships changed.');
   return item;
 }

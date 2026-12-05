@@ -47,7 +47,17 @@ export async function adoFixture(t, overrides = {}) {
       const item = {id: state.nextBug++, rev: 1, fields: {'System.TeamProject': 'demo', 'System.State': 'New', 'System.WorkItemType': 'Bug', ...fields}, relations: body.filter(op => op.path.startsWith('/relations/')).map(op => op.value)}; items.set(item.id, item);
       if (state.afterBugCreate) await state.afterBugCreate({item, req, res}); if (!res.destroyed) send(item); return;
     }
-    if (path === 'wit/attachments' && req.method === 'POST') {const id = randomUUID(); state.attachments.set(id, raw); return send({id, url: `${config.organizationUrl}/_apis/wit/attachments/${id}`});}
+    if (path === 'wit/attachments' && req.method === 'POST') {
+      const id = randomUUID(); state.attachments.set(id, raw);
+      await state.afterAttachmentUpload?.({id, res});
+      if (!res.destroyed) send({id, url: `${config.organizationUrl}/_apis/wit/attachments/${id}`});
+      return;
+    }
+    if (path.startsWith('wit/attachments/') && req.method === 'GET') {
+      const bytes = state.attachments.get(path.split('/').at(-1));
+      if (!bytes) return send({}, 404);
+      res.writeHead(200, {'content-type': 'application/octet-stream'}); res.end(bytes); return;
+    }
     const wi = path.match(/^wit\/workitems\/(\d+)$/);
     if (wi) {
       const item = items.get(Number(wi[1])); if (!item) return send({}, 404);
@@ -64,7 +74,7 @@ export async function adoFixture(t, overrides = {}) {
     }
     if (path === 'test/plans/1/suites/2/points') return send({value: state.points.slice(Number(url.searchParams.get('$skip')), Number(url.searchParams.get('$skip')) + 1)});
     if (path === 'test/runs' && req.method === 'POST') {
-      state.run = {id: 55 + state.runs.size, name: body.name, plan: body.plan, automated: body.automated, state: 'InProgress'}; state.results = body.pointIds.map((id, i) => ({id: i + 71, testPoint: {id}, state: 'InProgress'})); state.runs.set(state.run.id, state.run); state.resultsByRun.set(state.run.id, state.results);
+      state.run = {id: 55 + state.runs.size, name: body.name, plan: body.plan, automated: body.automated, state: 'InProgress', ...(body.build ? {build: body.build} : {})}; state.results = body.pointIds.map((id, i) => ({id: i + 71, testPoint: {id}, state: 'InProgress'})); state.runs.set(state.run.id, state.run); state.resultsByRun.set(state.run.id, state.results);
       if (state.afterRunCreate) await state.afterRunCreate({run: state.run, req, res}); if (!res.destroyed) send(state.run); return;
     }
     if (path === 'test/runs' && req.method === 'GET') {if (url.searchParams.has('name')) return send({}, 400); const runs = [...state.runs.values()].filter(run => !url.searchParams.has('planId') || Number(run.plan.id) === Number(url.searchParams.get('planId'))), skip = Number(url.searchParams.get('$skip')); return send({value: runs.slice(skip, skip + 1)});}
@@ -78,6 +88,7 @@ export async function adoFixture(t, overrides = {}) {
     if (path === 'git/repositories/harness') return send(state.repository);
     if (path.endsWith('/refs')) return send({value: [{name: `refs/${url.searchParams.get('filter')}`} ]});
     if (path.endsWith('/pullrequests') && req.method === 'POST') { state.pr = {...body, pullRequestId: 77, repository: state.repository}; return send(state.pr); }
+    if (path.endsWith('/pullrequests')) return send({value: state.pr && Number(url.searchParams.get('$skip')) === 0 ? [state.pr] : []});
     if (path.endsWith('/pullrequests/77')) return send(state.pr);
     send({}, 404);
   });
@@ -88,7 +99,7 @@ export async function adoFixture(t, overrides = {}) {
     if (parsed.origin !== new URL(config.organizationUrl).origin || !(parsed.pathname.startsWith(projectPrefix) || parsed.pathname === `/collection/_apis/projects/${encodeURIComponent(config.project)}` || parsed.pathname.startsWith(`/collection/_apis/projects/${project.id}/teams`))) throw new Error('Unexpected fixture destination');
     return fetch(`http://127.0.0.1:${server.address().port}${parsed.pathname}${parsed.search}`, init);
   };
-  const client = createAdoClient({configuration: {...config, ...overrides}, roots: core.roots, resolveCredential: () => credential, fetchImpl});
+  const client = createAdoClient({configuration: {...config, ...overrides}, roots: core.roots, resolveCredential: () => credential, fetchImpl, inventory: async () => [{pid: process.pid, identity: 'ado-fixture'}]});
   const receipts = () => {
     const dir = join(core.roots.projectRoot, '.harness/state/integrations');
     return existsSync(dir) ? readdirSync(dir).map(file => readFileSync(join(dir, file), 'utf8').trim().split('\n').map(line => JSON.parse(line))) : [];

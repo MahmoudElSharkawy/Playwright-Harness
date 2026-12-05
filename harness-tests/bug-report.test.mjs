@@ -245,13 +245,19 @@ test('reviewed raw and annotated pair uses one bug and recovers a lost second at
   assert.equal(filed['System.Description'] ?? filed['Microsoft.VSTS.TCM.ReproSteps'], html);
   assert.equal(writes(ado).filter(item => item.path === 'wit/workitems/$bug').length, 1);
 });
-test('an eligible screenshot needs an annotation attempt; an explicit eligible raw-only fallback can be delivered', async t => {
+test('a reviewed raw screenshot can be delivered directly and resumes a missing bug link without uploading twice', async t => {
   const ado = await adoFixture(t), {roots} = fixture(t), dependencies = deps(ado, roots), raw = input(); writeFileSync(join(roots.projectRoot, 'fallback.png'), image(120, 80));
-  raw.evidence = [{path: 'fallback.png', kind: 'screenshot', origin: 'user', sanitized: true, verification: {privacy: true, relevance: true}, context: 'Synthetic image reviewed against this report'}]; const state = prepareBugReport(roots, 'bug-fallback', raw);
-  assert.equal((await previewBugReport(roots, 'bug-fallback', dependencies)).ready, false);
-  const fallback = await annotateBugReport(roots, 'bug-fallback', {source: state.evidence[0].path, output: '.harness/runs/bug-fallback/annotated.png', summary: 'Status error', expected: raw.draft.expected, actual: raw.draft.actual, boxes: [{kind: 'defect', x: 0.1, y: 0.1, width: 0.5, height: 0.5}], verification: {privacy: true, relevance: true}}, {inventory: dependencies.inventory, render: async () => {throw Object.assign(new Error('Unavailable'), {code: 'RENDERER_UNAVAILABLE'});}});
-  assert.equal(fallback.annotations[0].record.state, 'RAW_ONLY'); assert.equal(fallback.annotations[0].record.reason, 'renderer-unavailable');
-  const preview = await previewBugReport(roots, 'bug-fallback', dependencies); assert(preview.ready); assert.equal(preview.bugs[0].attachments.length, 1); approveBugReport(roots, 'bug-fallback', preview.hash); await fileBugReport(roots, 'bug-fallback', preview.hash, dependencies); assert.equal(ado.state.attachments.size, 1);
+  raw.evidence = [{path: 'fallback.png', kind: 'screenshot', origin: 'user', sanitized: true, verification: {privacy: true, relevance: true}, context: 'Synthetic image reviewed against this report'}];
+  prepareBugReport(roots, 'bug-fallback', raw);
+  const preview = await previewBugReport(roots, 'bug-fallback', dependencies); assert(preview.ready); assert.equal(preview.bugs[0].attachments.length, 1);
+  approveBugReport(roots, 'bug-fallback', preview.hash);
+  ado.state.fault = ({path, req, send}) => {if (req.method === 'PATCH' && path === 'wit/workitems/800') {send({}, 403); return true;}};
+  await assert.rejects(fileBugReport(roots, 'bug-fallback', preview.hash, dependencies));
+  ado.state.fault = undefined;
+  for (let attempt = 0; attempt < 2; attempt++) assert.equal((await fileBugReport(roots, 'bug-fallback', preview.hash, dependencies)).bugs[0].state, 'COMPLETED');
+  assert.equal(ado.state.attachments.size, 1);
+  assert.equal(writes(ado).filter(row => row.path === 'wit/workitems/$bug').length, 1);
+  assert.equal(ado.state.items.get(800).relations.filter(row => row.rel === 'AttachedFile').length, 1);
 });
 test('execution handoff retains its story for discovery, verified observations and case-path configuration', async t => {
   const ado = await adoFixture(t), execution = await executionFixture(t, {organizationUrl: ado.config.organizationUrl, storyId: 200, handler: (req, res) => {res.writeHead(500); res.end('{}');}}); execution.apiStep(); execution.freeze(); await executeApi(execution);

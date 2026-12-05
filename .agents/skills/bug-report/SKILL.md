@@ -90,10 +90,10 @@ Use relevant eligible screenshots, API request/response records, database eviden
 or logs. Bind source, time, environment/build and correlation identity where
 available. Preserve origins and raw hashes; inspect relevance/privacy for every
 deliverable. API/DB-only defects need no screenshot. Never fabricate attachments.
-For each eligible screenshot, inspect the exact deterministic annotated image,
-its text and placement before recording visual review. Successful annotation
-delivers the raw and annotated pair; bounded failure permits only a still-eligible
-raw image with a visible reason. Never annotate an ineligible source into eligibility.
+Attach a reviewed, upload-eligible raw screenshot directly when it shows the
+defect clearly. When adding an annotation, inspect the exact rendered image, text
+and placement before recording visual review of the pair. Never annotate an
+ineligible source into eligibility.
 
 ## Validate, approve and deliver
 

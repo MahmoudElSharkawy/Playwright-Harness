@@ -54,11 +54,11 @@ export function saveDesign(roots, designId, input) {
   try {
     const state = readDesign(roots, designId); requireThat(state, 'Prepare design before reviewing.');
     requireThat(!state.draft || input.head === state.head, 'Design edit needs the current head.');
-    requireThat(!state.delivery || state.delivery.outcomes.every(row => ['applied', 'unchanged', 'failed'].includes(row.status)), 'Reconcile pending or uncertain writes before changing content.');
+    requireThat(!state.delivery || state.delivery.outcomes.every(row => ['applied', 'unchanged', 'failed', 'pending'].includes(row.status)), 'Reconcile uncertain writes before changing content.');
     const requirements = readRequirements(roots, state.analysisId); requireThat(requirements?.head === state.requirements.head, 'Acceptance/source changed; prepare and revalidate the design.');
     const draft = validateDesign(input, state, requirements, {roots}), proposal = proposalFingerprint(state.source, draft, requirements);
     if (proposal === state.proposal) return state;
-    return saveDesignState(roots, designId, {...state, draft, proposal, review: null, assessment: null, approvalGeneration: (state.approvalGeneration ?? 0) + 1, delivery: null, deliveryHistory: [],
+    return saveDesignState(roots, designId, {...state, draft, proposal, review: null, assessment: null, approvalGeneration: (state.approvalGeneration ?? 0) + 1, delivery: null, deliveryHistory: [...(state.deliveryHistory ?? []), ...(state.delivery ? [state.delivery] : [])],
       history: [...state.history, ...(state.proposal ? [{head: state.head, source: state.source, proposal: state.proposal, reason: 'proposal-edit'}] : [])]});
   } finally {release();}
 }
@@ -120,7 +120,7 @@ export function compactDesignResult(result) {
     ...(presentation.rendered?.summary ? {counts: presentation.rendered.summary} : {}), ...(presentation.reviewFile ? {reviewFile: presentation.reviewFile} : {}), ...(presentation.nativePreview ? {nativePreview: presentation.nativePreview} : {}), bindings,
     ...(assessedCoverage ? {coverage: assessedCoverage} : {}),
     ...(presentation.previewFile ? {previewFile: presentation.previewFile} : {}), ...(outcomes ? {outcomes} : {}),
-    ...Object.fromEntries(['destination', 'selected', 'fieldPreview', 'preparationPreview', 'confirmed', 'candidateSearch', 'execution', 'path', 'note'].filter(key => result[key] !== undefined).map(key => [key, result[key]]))};
+    ...Object.fromEntries(['destination', 'selected', 'fieldPreview', 'preparationPreview', 'confirmed', 'carried', 'approvalRequired', 'candidateSearch', 'execution', 'path', 'note'].filter(key => result[key] !== undefined).map(key => [key, result[key]]))};
 }
 export function requireReviewed(state, selected, roots) {
   requireThat(state?.draft && state.review, 'Independent source-grounding and semantic coverage assessment is required.');

@@ -1,8 +1,9 @@
-import {existsSync, readFileSync} from 'node:fs';
+import {existsSync} from 'node:fs';
 import {consumerPath} from '../consumer-paths.mjs';
 import {fingerprint, requireThat} from '../execution-core/data.mjs';
 import {writeJson, readBounded} from '../execute/storage.mjs';
 import {adoId} from '../integrations/config.mjs';
+import {adoRequestFingerprint} from '../integrations/ado-client.mjs';
 import {normalizeParagraphSpacing} from '../integrations/ado-html.mjs';
 import {captureRequirements, requirementsClient, readStoryComments} from './sources.mjs';
 import {readRequirements, readRequirementsSource, readChatReview, lockRequirements, reviewDifferences} from './index.mjs';
@@ -81,7 +82,14 @@ export async function requirementsTeamMembers(roots, id, options = {}) {
 }
 async function fresh(roots, source, options) {
   const current = await captureRequirements(roots, source.request, options);
-  requireThat(current.fingerprint === source.fingerprint && !current.omissions.some(item => !['absent'].includes(item.reason)), 'Requirements/discussion changed or freshness is incomplete. Refresh and reconfirm exact final text.');
+  const relevant = value => fingerprint({
+    origin: value.origin,
+    parts: value.parts.map(part => part.sourceId === 'story' ? {...part, revision: null} : part),
+    links: (value.links ?? []).map(link => link.sourceId === 'story' ? {...link, revision: null} : link),
+    revisions: value.revisions.filter(row => row.id !== 'story'),
+    omissions: value.omissions.filter(row => row.reason !== 'not-selected')
+  });
+  requireThat(relevant(current) === relevant(source) && !current.omissions.some(item => !['absent', 'not-selected'].includes(item.reason)), 'Requirements/discussion changed or freshness is incomplete. Refresh and reconfirm exact final text.');
 }
 export async function previewRequirementsComment(roots, id, options = {}) {
   const {source, plan, client} = await planFor(roots, id, options);
@@ -91,17 +99,19 @@ export async function previewRequirementsComment(roots, id, options = {}) {
 async function reconcile(roots, id, client, attempt, selectedCommentId) {
   await requireDestination(client, attempt.plan.destination);
   let acknowledged = attempt.commentId;
-  if (!acknowledged && attempt.receipt && existsSync(consumerPath(roots, attempt.receipt))) {
-    const events = readFileSync(consumerPath(roots, attempt.receipt), 'utf8').trim().split('\n').map(line => JSON.parse(line));
-    acknowledged = events.find(event => event.event === 'acknowledged' && event.operation === 'create-comment')?.identity?.commentId;
+  if (!acknowledged && attempt.receipt) {
+    const {route, method, body} = attempt.plan.writes[0];
+    const request = adoRequestFingerprint(route, method, body);
+    acknowledged = client.receiptEvents(attempt.receipt).find(event => event.event === 'acknowledged' && event.operation === 'create-comment' && event.requestFingerprint === request)?.identity?.commentId;
   }
-  const comments = await readStoryComments(client, attempt.plan.destination.storyId);
-  const candidates = comments.filter(comment => !comment.deleted && !attempt.beforeIds.includes(comment.id) && sameCommentHtml(attempt.plan.writes[0].body.text, comment.text));
+  const candidates = acknowledged ? [] : (await readStoryComments(client, attempt.plan.destination.storyId)).filter(comment => !comment.deleted && !attempt.beforeIds.includes(comment.id) && sameCommentHtml(attempt.plan.writes[0].body.text, comment.text));
   const identity = acknowledged ?? selectedCommentId;
   if (identity !== undefined) {
-    const commentId = adoId(identity); requireThat(candidates.some(comment => comment.id === commentId), 'Selected or acknowledged comment does not match the exact attempted payload and destination.');
+    const commentId = adoId(identity);
+    requireThat(!attempt.beforeIds.includes(commentId) && (acknowledged || candidates.some(comment => comment.id === commentId)), 'Selected or acknowledged comment does not match the exact attempted payload and destination.');
     const after = await client.read(`wit/workitems/${attempt.plan.destination.storyId}/comments/${commentId}?api-version=7.1-preview.4`);
-    requireThat(adoId(after.id ?? after.commentId) === commentId && after.workItemId === attempt.plan.destination.storyId && sameCommentHtml(attempt.plan.writes[0].body.text, after.text) && !after.isDeleted, 'Comment reconciliation readback mismatch.');
+    requireThat(adoId(after.id ?? after.commentId) === commentId && after.workItemId === attempt.plan.destination.storyId && !after.isDeleted, 'Comment reconciliation readback mismatch in identity.');
+    requireThat(sameCommentHtml(attempt.plan.writes[0].body.text, after.text), 'Comment readback does not match the approved text.');
     verifyCommentMentions(after, attempt.plan.mentions ?? []);
     const result = {mode: 'completed', fingerprint: attempt.plan.fingerprint, commentId, url: attempt.plan.url + '?discussionId=' + commentId, receipt: attempt.receipt, reconciled: true};
     writeJson(pendingPath(roots, id), {...attempt, status: 'completed', commentId, result}); return result;
@@ -122,12 +132,15 @@ export async function publishRequirementsComment(roots, id, {approval, ...option
   try {
     // Resolve unfinished attempts first, even if the source/draft/roster has since changed.
     const path = pendingPath(roots, id), previous = existsSync(path) ? readAttempt(path) : null;
+    const current = readRequirements(roots, id);
+    if (previous?.status === 'completed' && previous.plan.fingerprint === approval && current?.review?.revision === previous.plan.draft
+      && current.snapshot === previous.plan.snapshot && current.head === previous.plan.inventory) {
+      await requireDestination(requirementsClient(roots, options), previous.plan.destination);
+      return previous.result;
+    }
     if (previous && previous.status !== 'completed' && previous.status !== 'not-executed') return await reconcile(roots, id, requirementsClient(roots, options), previous);
     const {source, plan, client, draft} = await planFor(roots, id, options);
     requireThat(typeof approval === 'string' && approval === plan.fingerprint, 'Explicit confirmation must match the exact preview text, destination, reviewed source and ordered writes.');
-    if (previous) {
-      if (previous.status === 'completed' && previous.plan.fingerprint === plan.fingerprint) return previous.result;
-    }
     await requireDestination(client, source.origin); await fresh(roots, source, {...options, client});
     requireThat(fingerprint(await resolveTeamMentions(client, draft.mentions)) === fingerprint(plan.mentions), 'Mention recipients changed before dispatch. Preview and reconfirm.');
     const before = await readStoryComments(client, source.origin.storyId);
@@ -148,7 +161,9 @@ export async function publishRequirementsComment(roots, id, {approval, ...option
       writeJson(path, {...attempt, status: 'completed', result}); return result;
     } catch (error) {
       attempt.status = error.delivery?.effect === 'not-executed' ? 'not-executed' : 'uncertain'; writeJson(path, attempt);
-      return {mode: attempt.status, fingerprint: plan.fingerprint, receipt: delivery.receipt, detail: 'Inspect/reconcile this durable attempt before another delivery. No automatic retry.'};
+      return {mode: attempt.status, fingerprint: plan.fingerprint, receipt: delivery.receipt,
+        ...(attempt.commentId ? {commentId: attempt.commentId, url: plan.url + '?discussionId=' + attempt.commentId} : {}),
+        detail: error.delivery?.diagnostic ?? (error.code ? 'Comment readback or local receipt failed. Reconcile this attempt.' : error.message)};
     }
   } finally {release();}
 }

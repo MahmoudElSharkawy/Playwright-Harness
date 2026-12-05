@@ -170,6 +170,27 @@ silently disappears. Publication checks run/result/point associations, completes
 rereads the run. Library `prepareRunPublication(run, roots, observations, mapping)`
 instead reassesses core evidence and requires complete mapping with distinct case IDs.
 
+Retry an unchanged automated publication with the same command and input. The
+harness resumes the retained run and updates only outstanding results. A known
+completed run is verified by ID. For a lost create response, it checks the exact
+retained run name and plan before proceeding. PR delivery likewise verifies the
+saved PR ID and previews the full title and description.
+For a separate automated publication, choose a new `--run-key` and reuse that
+key on retries. If a result changes while the original run is still in progress,
+the preview lists the affected case IDs in `approvalRequired`.
+
+On a clean Azure Pipelines agent, the opt-in Test Plans step in the
+[pipeline example](../examples/azure-pipelines.yml) reads that build’s CTRF results
+with `--ctrf <file> --point-map <map> --build <build-id> --execute`.
+Each map entry pairs a case ID with one exact CTRF test name and an Azure test
+point ID, for example `{"101":{"test":"Verify login","pointId":11}}`. Use a
+build identity and map that match the selected plan and suite. Keep one active
+Azure Pipelines job for publication after parallel jobs finish. The CLI checks
+the job against the build timeline using the configured credential’s Build Read
+permission. The sample
+checks the build’s existing JUnit run and artifacts with the pipeline job token
+before publishing.
+
 | Harness status | ADO outcome |
 |---|---|
 | PASS | Passed |
@@ -213,7 +234,8 @@ before dispatch and acknowledgements persist identities in the same fsynced reco
 Bugs reconcile against local requests and retained IDs. A lost bug ID requires a
 user-confirmed mapping and readback; search results never trigger recreation.
 Runs use plan-scoped paged List Runs and exact names; a new run requires explicit
-authorization. Uncertain attachments repeat only with explicit fingerprint/hash recreation.
+authorization. When an upload ID is missing, reconcile it by its Azure attachment
+ID and approved byte hash before resuming the link.
 See the [delivery procedure](../.agents/skills/execute-test/references/delivery.md).
 
 ## Receipts and references

@@ -284,8 +284,10 @@ Obtain one consolidated approval for this complete unchanged preview. Reuse alre
 given authorization when it covers exactly this content, selection, operations and
 destination. Changed content, relevant source/case revisions, field values/schema,
 destination or missing acceptance requires affected revalidation and renewed approval.
-Use only `publish`
-with its exact fingerprint; do not bypass it with direct ADO writes.
+Use `publish --approval <fingerprint>` for cases listed in `approvalRequired`.
+For cases shown as `carried`, use `publish --selected <case-IDs>` with their retained
+approval. Use the explicit **Link existing case** action for a selected existing
+case that only needs the story’s Tested By relationship.
 
 Native Title receives the title. Description receives the selected-story coverage
 block while retaining unrelated content. Classification stays in the proposal and
@@ -302,7 +304,10 @@ On partial/interrupted delivery, `reconcile` verifies a known ID against the
 approved fields, expected revision and story link. For a lost creation ID, review
 the candidates and pass the user's explicit case-to-ID mapping for that approval.
 An unconfirmed or mismatched outcome stays uncertain. Resume only remaining work
-with the same approval. Retain IDs/URLs, outcomes and receipts, and report compact
+with the same approval. To defer a case, publish only the selected approved
+cases. Edit unsent cases only after reconciling any uncertain writes. The next
+preview shows which cases retain approval and which have changes to approve.
+Retain IDs/URLs, outcomes and receipts, and report compact
 per-write status. Use real ADO IDs in subsequent proposals.
 
 ## Handoff

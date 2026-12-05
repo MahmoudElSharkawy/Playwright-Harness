@@ -76,7 +76,7 @@ export async function requireFreshDesign(roots, state, options = {}) {
   }
   let current = await captureRequirements(roots, request, options);
   const signature = value => fingerprint({consumer: value.consumer, parts: value.parts, revisions: value.revisions, omissions: value.omissions.filter(row => row.reason !== 'not-selected'), origin: value.origin ?? null, ...(before.linksVersion === 1 ? {linksVersion: value.linksVersion, links: value.links} : {})});
-  if (signature(current) !== signature(before) && before.origin && confirmedOutcomes(state).some(row => row.caseId.startsWith('NEW-') && row.status === 'applied')) current = await accountForCreatedLinks(roots, state, current, options);
+  if (signature(current) !== signature(before) && before.origin && confirmedOutcomes(state).some(storyLinkApplied)) current = await accountForCreatedLinks(roots, state, current, options);
   requireThat(signature(current) === signature(before), 'Story, comments, history, selected attachment or local source changed; refresh and renew approval.');
   requireThat(!current.omissions.some(row => /inaccessible|incomplete|sensitive|unverified/.test(row.reason)), 'Unavailable or incomplete source evidence blocks publication.');
   if (state.evidence.context && !state.evidence.context.unavailable) {
@@ -89,9 +89,10 @@ export async function requireFreshDesign(roots, state, options = {}) {
   return requirements;
 }
 
+const storyLinkApplied = row => row.status === 'applied' && (row.linkedStory || row.caseId.startsWith('NEW-'));
 async function accountForCreatedLinks(roots, state, current, options) {
   const before = state.evidence.requirements, storyId = before.origin.storyId, baseline = Number(before.revisions.find(row => row.id === 'story').revision);
-  const now = Number(current.revisions.find(row => row.id === 'story').revision), owned = new Set(confirmedOutcomes(state).filter(row => row.caseId.startsWith('NEW-') && row.status === 'applied').map(row => row.adoId));
+  const now = Number(current.revisions.find(row => row.id === 'story').revision), owned = new Set(confirmedOutcomes(state).filter(storyLinkApplied).map(row => row.adoId));
   requireThat(now > baseline && now - baseline <= owned.size, 'Relevant source revision changed outside confirmed creation links.');
   const client = requirementsClient(roots, options), project = await client.projectIdentity(), updates = [];
   for (let skip = 0; ; skip += 100) {

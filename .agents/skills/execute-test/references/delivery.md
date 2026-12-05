@@ -33,11 +33,12 @@ Defect fingerprints stay local. Review possible duplicates in the bug-report
 workflow; delivery never chooses an existing bug. `file-bugs <exec> --reconcile`
 uses local requests and receipts to verify known IDs and shows candidates for
 missing IDs. Use `--confirmation <json>` with the user-confirmed `fingerprint`,
-`requestFingerprint` and `adoId`. An unknown create stays UNCERTAIN until validated
-and cannot be recreated through `--recreate`. Attachment acknowledgement identities
-survive interrupted delivery, matched by operation and exact request fingerprint. An uncertain upload
-does not block unrelated defects. After investigation, `--recreate <fingerprint>:<sha256>`
-authorizes recreation of that specific attachment; it never replays other uploads.
+`requestFingerprint` and `adoId`. An unknown create stays UNCERTAIN until validated.
+Attachment acknowledgement identities survive interrupted delivery. When Azure
+saved an attachment but its acknowledgement was lost, use `--confirmation` with the
+bug `fingerprint`, the upload's `requestFingerprint`, and its confirmed `attachmentId`.
+Reconciliation checks the uploaded bytes before resuming the link. Unrelated
+defects can proceed while an upload awaits its ID.
 
 Suite results group all parameter iterations: FAIL, else NEEDS_REVIEW, else
 BLOCKED, else all-SKIPPED, else PASS. Review maps to ADO Blocked. No-verdict,

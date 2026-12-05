@@ -1,6 +1,6 @@
-import {existsSync, readFileSync} from 'node:fs';
+import {existsSync} from 'node:fs';
 import {randomUUID} from 'node:crypto';
-import {createAdoClient, adoRequestFingerprint} from '../integrations/ado-client.mjs';
+import {createAdoClient, adoRequestFingerprint, adoReceiptEvents} from '../integrations/ado-client.mjs';
 import {createAdoTestSource} from '../integrations/ado-source.mjs';
 import {createAdoTestManagement, prepareExecutionPublication} from '../integrations/ado-management.mjs';
 import {loadAdoConfiguration, adoId, adoGuid, workItemLinkId} from '../integrations/config.mjs';
@@ -13,7 +13,7 @@ import {EXECUTION_DOCUMENT, readBounded, writeJson, ownedFile} from './storage.m
 import {withTransition} from './lock.mjs';
 import {consumerPath, packageRoot} from '../consumer-paths.mjs';
 import {digest} from '../execution-core/data.mjs';
-import {loadBugSchema, bugSchemaFingerprint, inspectBugFields, allowedFieldValue, validFieldType} from '../integrations/bug-fields.mjs';
+import {loadBugSchema, bugSchemaFingerprint, inspectBugFields, allowedFieldValue, equivalentFieldValue, validFieldType} from '../integrations/bug-fields.mjs';
 import {discoverWorkItems} from '../integrations/ado-discovery.mjs';
 import {normalizeParagraphSpacing} from '../integrations/ado-html.mjs';
 
@@ -22,13 +22,8 @@ const correlationTag = tag => /^harness-(?:defect|filing)-[a-f0-9]+$/i.test(tag)
 function ledger(roots, executionId, name) {const path = ownedFile(roots, executionId, `delivery/${name}.json`), bounds = name === 'bugs' ? {...EXECUTION_DOCUMENT, compact: true} : {}; return {path, value: existsSync(path) ? readBounded(path, bounds.maximum) : {version: 1, entries: []}, save(value) {writeJson(path, value, bounds);}};}
 export function acknowledgedId(roots, receipt, operation, key, requestFingerprint) {
   if (!receipt || !requestFingerprint) return undefined;
-  requireThat(/^\.harness\/state\/integrations\/[a-f\d-]{36}\.jsonl$/i.test(receipt), 'Invalid delivery receipt location.');
-  const file = consumerPath({packageRoot, ...roots}, receipt); if (!existsSync(file)) return undefined;
-  const text = readFileSync(file, 'utf8'); requireThat(Buffer.byteLength(text) <= 2 * 1024 * 1024, 'Delivery receipt exceeds its bound.');
-  // A final incomplete line can be left by a terminated write; earlier fsynced identities survive.
-  const lines = text.split('\n').filter(Boolean), records = [];
-  for (let index = 0; index < lines.length; index++) {try {records.push(JSON.parse(lines[index]));} catch {requireThat(index === lines.length - 1, 'Delivery receipt is corrupt.');}}
-  return records.findLast(record => record.event === 'acknowledged' && record.operation === operation && record.requestFingerprint === requestFingerprint)?.identity?.[key];
+  return adoReceiptEvents({packageRoot, ...roots}, receipt).findLast(record =>
+    record.event === 'acknowledged' && record.operation === operation && record.requestFingerprint === requestFingerprint)?.identity?.[key];
 }
 async function bugMetadata(client) {
   return loadBugSchema(client, {refresh: true});
@@ -130,7 +125,9 @@ async function verifyBug(client, operation, id, userConfirmed = false) {
       }
       const name = row.path.slice('/fields/'.length), value = row.value;
       const actual = target.fields[name], spec = operation.fieldSpecifications.find(field => field.referenceName === name);
-      const matches = name === 'System.Tags' ? String(value).split(';').map(tag => tag.trim()).filter(tag => tag && !(operation.legacyPreview && correlationTag(tag))).every(tag => String(actual ?? '').split(';').map(tag => tag.trim()).includes(tag)) : /Path$/.test(name) ? typeof actual === 'string' && actual.toLowerCase() === String(value).toLowerCase() : spec && allowedFieldValue({...spec, allowedValues: [actual]}, value);
+      const matches = name === 'System.Tags' ? String(value).split(';').map(tag => tag.trim()).filter(tag => tag && !(operation.legacyPreview && correlationTag(tag))).every(tag => String(actual ?? '').split(';').map(tag => tag.trim()).includes(tag))
+        : ['System.AreaPath', 'System.IterationPath'].includes(name) ? typeof actual === 'string' && actual.toLowerCase() === String(value).toLowerCase()
+        : spec && equivalentFieldValue(spec, value, actual);
       const equivalentHtml = !matches && spec?.type?.toLowerCase() === 'html'
         && typeof value === 'string' && typeof actual === 'string' && validFieldType(spec, value) && validFieldType(spec, actual)
         && normalizeParagraphSpacing(value) === normalizeParagraphSpacing(actual);
@@ -156,7 +153,8 @@ function recoverUpload(roots, attachment) {
     requireThat(adoGuid(id), 'Attachment receipt has an invalid identity.');
     attachment.id = id;
   }
-  attachment.state = id ? 'UPLOADED' : 'UNCERTAIN';
+  const dispatch = attachment.receipt ? adoReceiptEvents({packageRoot, ...roots}, attachment.receipt).filter(event => event.requestFingerprint === attachment.requestFingerprint) : [];
+  attachment.state = id ? 'UPLOADED' : dispatch.at(-1)?.effect === 'not-executed' ? 'INTENT' : 'UNCERTAIN';
 }
 function confirmAttachment(attachment, url) {
   attachment.url = url;
@@ -172,7 +170,7 @@ function bugOutcome(row) {
     ...(row.confirmation ? {confirmation: row.confirmation} : {}),
     writes: [{operation: row.state === 'DUPLICATE' ? 'legacy-reference' : 'create-bug', status, adoId: id, ...(row.reason ? {reason: row.reason} : {})},
       ...(row.attachments ?? []).flatMap(attachment => [
-        {operation: 'upload-attachment', status: attachment.id ? 'confirmed' : attachment.state === 'INTENT' ? 'pending' : 'uncertain', ...(attachment.id ? {attachmentId: attachment.id} : {sha256: attachment.sha256})},
+        {operation: 'upload-attachment', status: attachment.id ? 'confirmed' : attachment.state === 'INTENT' ? 'pending' : 'uncertain', ...(attachment.id ? {attachmentId: attachment.id} : {sha256: attachment.sha256}), ...(attachment.requestFingerprint ? {requestFingerprint: attachment.requestFingerprint} : {})},
         {operation: 'attach-evidence', status: attachment.state === 'ATTACHED' ? 'confirmed' : attachment.linkState === 'dispatching' ? 'uncertain' : 'pending', adoId: id, ...(attachment.id ? {attachmentId: attachment.id} : {sha256: attachment.sha256})}
       ])],
     ...(row.state === 'ATTACHMENTS_PENDING' ? {uncertainAttachments: (row.attachments ?? []).filter(item => item.state === 'UNCERTAIN').map(item => `${row.fingerprint}:${item.sha256}`)} : {})};
@@ -182,16 +180,24 @@ async function reconcileBugs(client, roots, executionId, view, options) {
   const journal = ledger(roots, executionId, 'bugs'), confirmation = options.confirmation;
   const project = await client.projectIdentity();
   if (confirmation !== undefined) {
-    keys(confirmation, ['fingerprint', 'requestFingerprint', 'adoId'], 'bug recovery confirmation');
+    keys(confirmation, ['fingerprint', 'requestFingerprint', 'adoId', 'attachmentId'], 'bug recovery confirmation');
     const row = journal.value.entries.find(item => item.fingerprint === confirmation.fingerprint);
-    requireThat(row && !row.workItemId && row.requestFingerprint && row.requestFingerprint === confirmation.requestFingerprint && ['UNCERTAIN', 'DISPATCHING'].includes(row.state), 'Confirm an unresolved bug creation for its exact request.');
-    requireThat(!journal.value.entries.some(item => item.workItemId === adoId(confirmation.adoId)), 'The confirmed ADO ID is already bound to another bug.');
+    if (confirmation.attachmentId !== undefined) {
+      requireThat(row?.workItemId && confirmation.adoId === undefined && adoGuid(confirmation.attachmentId)
+        && row.attachments?.some(item => !item.id && ['DISPATCHING', 'UNCERTAIN'].includes(item.state) && item.requestFingerprint === confirmation.requestFingerprint),
+      'Confirm an unresolved attachment upload for its exact request.');
+      requireThat(!journal.value.entries.some(item => item.attachments?.some(attachment => attachment.id === confirmation.attachmentId)),
+        'The confirmed attachment ID is already bound to another upload.');
+    } else {
+      requireThat(row && !row.workItemId && row.requestFingerprint && row.requestFingerprint === confirmation.requestFingerprint && ['UNCERTAIN', 'DISPATCHING'].includes(row.state), 'Confirm an unresolved bug creation for its exact request.');
+      requireThat(!journal.value.entries.some(item => item.workItemId === adoId(confirmation.adoId)), 'The confirmed ADO ID is already bound to another bug.');
+    }
   }
   let candidateSearch;
   for (const row of journal.value.entries) {
     if (terminalBug(row) || row.state === 'INTENT') continue;
     try {
-      const selected = confirmation?.fingerprint === row.fingerprint ? adoId(confirmation.adoId) : undefined;
+      const selected = confirmation?.fingerprint === row.fingerprint && confirmation.adoId !== undefined ? adoId(confirmation.adoId) : undefined;
       const acknowledged = acknowledgedId(roots, row.receipt, 'create-bug', 'workItemId', row.requestFingerprint);
       requireThat(!acknowledged || [row.workItemId, selected].every(id => !id || id === acknowledged), 'The selected or saved ADO ID conflicts with the acknowledged ID.');
       const known = row.workItemId || acknowledged;
@@ -211,6 +217,12 @@ async function reconcileBugs(client, roots, executionId, view, options) {
       for (const attachment of row.attachments ?? []) {
         if (attachment.state === 'ATTACHED') continue;
         recoverUpload(roots, attachment);
+        if (confirmation?.attachmentId && confirmation.fingerprint === row.fingerprint && confirmation.requestFingerprint === attachment.requestFingerprint) {
+          const id = confirmation.attachmentId;
+          requireThat(!attachment.id || attachment.id === id, 'Selected attachment ID conflicts with the acknowledged ID.');
+          requireThat(digest(await client.attachment(id)) === attachment.sha256, 'Selected attachment bytes differ from the approved evidence.');
+          attachment.id = id; attachment.state = 'UPLOADED';
+        }
         if (!attachment.id) continue;
         const url = attachmentUrl(client, attachment.id);
         if (hasAttachment(item, url)) confirmAttachment(attachment, url);
@@ -228,7 +240,7 @@ function executionBugEvidence(view, defect) {
     return run.result.evidence.filter(record => record.kind === 'screenshot' && (record.identity.invocationId === defect.stepId || occurrence.evidenceIds.includes(record.id))).slice(0, 3).map(record => ({record, evidenceRoots: run.roots}));
   });
 }
-async function attachEvidence(client, roots, delivery, row, prepared, view, save, options) {
+async function attachEvidence(client, roots, delivery, row, prepared, view, save) {
   row.attachments ??= [];
   const used = new Set(); let complete = true;
   const selected = view.reportAttachments
@@ -243,8 +255,7 @@ async function attachEvidence(client, roots, delivery, row, prepared, view, save
       if (attachment.state === 'ATTACHED') continue;
       if (['DISPATCHING', 'UNCERTAIN'].includes(attachment.state)) {
         recoverUpload(roots, attachment);
-        if (!attachment.id && options.recreate === `${row.fingerprint}:${attachment.sha256}`) {attachment.previousReceipts = [...(attachment.previousReceipts ?? []), attachment.receipt]; attachment.state = 'INTENT';}
-        else if (!attachment.id) {complete = false; save(); continue;}
+        if (!attachment.id && attachment.state !== 'INTENT') {complete = false; save(); continue;}
         save();
       }
       if (!attachment.id) {
@@ -253,7 +264,7 @@ async function attachEvidence(client, roots, delivery, row, prepared, view, save
         attachment.receipt = delivery.receipt; attachment.state = 'DISPATCHING'; attachment.requestFingerprint = adoRequestFingerprint(`wit/attachments?fileName=${encodeURIComponent(name)}&api-version=7.1`, 'POST', bytes, true); save();
         let result;
         try {result = await client.upload(delivery, bytes, name, {onIdentity(identity) {attachment.id = identity.attachmentId; attachment.state = 'UPLOADED'; save();}});}
-        catch {attachment.state = attachment.id ? 'UPLOADED' : 'UNCERTAIN'; save(); return false;}
+        catch (error) {attachment.state = attachment.id ? 'UPLOADED' : error.delivery?.effect === 'not-executed' ? 'INTENT' : 'UNCERTAIN'; save(); return false;}
         requireThat(adoGuid(result.id), 'Attachment upload returned an invalid identity.'); attachment.id = result.id;
       }
       const url = attachmentUrl(client, attachment.id);
@@ -261,7 +272,12 @@ async function attachEvidence(client, roots, delivery, row, prepared, view, save
       if (!hasAttachment(item, url)) {
         if (attachment.linkState === 'dispatching' && attachment.linkRevision !== item.rev) {complete = false; continue;}
         attachment.linkState = 'dispatching'; attachment.linkRevision = item.rev; save();
-        await delivery.write('attach-evidence', `wit/workitems/${row.workItemId}?api-version=7.1`, [{op: 'test', path: '/rev', value: item.rev}, {op: 'add', path: '/relations/-', value: {rel: 'AttachedFile', url, attributes: {comment: 'Verified harness execution context'}}}], {patch: true});
+        try {
+          await delivery.write('attach-evidence', `wit/workitems/${row.workItemId}?api-version=7.1`, [{op: 'test', path: '/rev', value: item.rev}, {op: 'add', path: '/relations/-', value: {rel: 'AttachedFile', url, attributes: {comment: 'Verified harness execution context'}}}], {patch: true});
+        } catch (error) {
+          if (error.delivery?.effect === 'not-executed') {delete attachment.linkState; save();}
+          throw error;
+        }
       }
       const after = await workItem(client, row.workItemId); requireThat(hasAttachment(after, url), 'Bug attachment did not verify.'); confirmAttachment(attachment, url); save();
     }
@@ -304,6 +320,12 @@ async function fileBugs(client, roots, executionId, view, revisions, options) {
   const attachments = view.reportAttachments ?? [];
   for (const record of attachments) {consumerPath(roots, record.path); const bytes = readVerifiedEvidence({runRoot: roots.projectRoot}, record); requireThat(bytes.length <= (client.configuration.bugs?.maxAttachmentBytes ?? 2 * 1024 * 1024), 'Bug evidence exceeds the destination attachment bound.');}
   const bugPreview = item => item.legacyPreview ?? {fingerprint: item.defect.fingerprint, type: item.type, fields: item.fields, request: item.request, review: item.review, schemaFingerprint: item.schemaFingerprint, revision: item.revisions, attachments: view.reportAttachments ?? item.executionAttachments};
+  const intent = bug => fingerprint({type: bug.type, request: bug.request, attachments: bug.attachments});
+  const approvedBug = item => options.approvedPreview?.bugs.find(bug => bug.fingerprint === item.defect.fingerprint);
+  const matchesApproved = item => {
+    const original = approvedBug(item);
+    return original?.request && intent(original) === intent(bugPreview(item));
+  };
   // Old receipts hash storyLink in the schema. Accept only a full original-plan match.
   for (const item of prepared) {
     if (!item.row?.operation || item.row.state === 'INTENT' || item.row.planHash === fingerprint(bugPreview(item))) continue;
@@ -317,19 +339,20 @@ async function fileBugs(client, roots, executionId, view, revisions, options) {
   const preview = {mode: 'dry-run', executionId, revisions, skipped, bugs: prepared.map(bugPreview), ...(filed.length ? {completed: filed} : {})};
   preview.planHash = fingerprint({executionId, revisions, skipped, bugs: preview.bugs, destination: {organizationUrl: client.configuration.organizationUrl, project: client.configuration.project}});
   if (!options.execute) return preview;
-  if (options.approvedPlan && prepared.length) requireThat(options.approvedPlan === preview.planHash, 'Approved bug preview changed; review and approve the updated plan.');
+  if (options.approvedPlan && prepared.length) requireThat(options.approvedPlan === preview.planHash || prepared.every(matchesApproved) && options.approvedPreview.planHash === options.approvedPlan
+    && options.approvedPreview.destination.organizationUrl === client.configuration.organizationUrl && options.approvedPreview.destination.project === client.configuration.project, 'Approved bug preview changed; review and approve the updated plan.');
   for (const item of prepared) {
     const row = item.row ?? {fingerprint: item.defect.fingerprint, state: 'INTENT'};
     const {request} = item, requestFingerprint = adoRequestFingerprint(request.route, request.method, request.body), itemPlanHash = fingerprint(bugPreview(item));
     if (item.legacyPreview) requireThat(fingerprint(item.legacyPreview.attachments) === fingerprint(attachments), 'Approved legacy bug attachments changed.');
     if (row.state !== 'INTENT') {
-      requireThat(row.requestFingerprint === requestFingerprint && row.planHash === itemPlanHash, 'Previously dispatched bug plan changed; reconcile the original report before another delivery.');
+      requireThat(row.requestFingerprint === requestFingerprint && (row.planHash === itemPlanHash || row.intent === intent(bugPreview(item)) || matchesApproved(item) && row.planHash === fingerprint(approvedBug(item))), 'Previously dispatched bug plan changed; reconcile the original report before another delivery.');
       if (!row.workItemId) {
         requireThat(!item.legacyPreview, 'A legacy bug request can only resume a known creation.');
         const acknowledged = acknowledgedId(roots, row.receipt, 'create-bug', 'workItemId', row.requestFingerprint);
         if (acknowledged) row.workItemId = adoId(acknowledged);
         else {
-          row.state = 'UNCERTAIN'; row.reason = 'Creation ID is unknown. Reconcile with a user-confirmed ADO ID before resuming.'; save(); filed.push(bugOutcome(row)); break;
+          row.state = 'UNCERTAIN'; row.reason = 'Creation ID is unknown. Reconcile with a user-confirmed ADO ID before resuming.'; save(); filed.push(bugOutcome(row)); continue;
         }
       }
     }
@@ -339,7 +362,7 @@ async function fileBugs(client, roots, executionId, view, revisions, options) {
     const delivery = client.delivery('bugs', true, source);
     try {
       if (!row.workItemId) {
-        Object.assign(row, {state: 'DISPATCHING', planHash: itemPlanHash, requestFingerprint, receipt: delivery.receipt,
+        Object.assign(row, {state: 'DISPATCHING', planHash: itemPlanHash, intent: intent(bugPreview(item)), requestFingerprint, receipt: delivery.receipt,
           operation: {type: item.type, request, fieldSpecifications: item.fieldSpecifications, organizationUrl, projectId: project.id, source, ...(options.reportHead ? {reportHead: options.reportHead} : {})}});
         save();
         try {
@@ -347,12 +370,12 @@ async function fileBugs(client, roots, executionId, view, revisions, options) {
           row.workItemId = adoId(created.id); row.state = 'IDENTIFIED'; save();
         } catch (error) {
           if (error.delivery?.effect === 'not-executed') {row.state = 'INTENT'; save(); throw error;}
-          row.state = 'UNCERTAIN'; row.reason = 'Creation was not verified. Reconcile its local receipt before resuming.'; save(); filed.push(bugOutcome(row)); break;
+          row.state = 'UNCERTAIN'; row.reason = 'Creation was not verified. Reconcile its local receipt before resuming.'; save(); filed.push(bugOutcome(row)); continue;
         }
       }
       await verifyBug(client, item, row.workItemId);
       row.verified = true; row.state = 'ATTACHMENTS_PENDING'; delete row.reason; save();
-      const attached = await attachEvidence(client, roots, delivery, row, item, view, save, options);
+      const attached = await attachEvidence(client, roots, delivery, row, item, view, save);
       if (attached) {delivery.verified({workItemId: row.workItemId}); delivery.finish();}
       row.state = attached ? 'COMPLETED' : 'ATTACHMENTS_PENDING'; save(); filed.push(bugOutcome(row));
     } catch (error) {
@@ -420,7 +443,7 @@ async function publishResults(client, roots, executionId, view, revisions, optio
     requireThat(scope.every(item => !index.legacyCases.has(item.caseId)), 'Legacy browser evidence cannot resume publication.');
     comments = inputs.comments; pointIds = inputs.pointIds; omitted = inputs.omitted;
   }
-  const publication = prepareExecutionPublication(selected.map(item => item.result), scope, comments), management = createAdoTestManagement(client), preview = await management.publish({publication, planId, suiteId, pointIds, points});
+  const publication = prepareExecutionPublication(selected.map(item => item.result), scope, comments), management = createAdoTestManagement(client), preview = await management.publish({publication, planId, suiteId, pointIds, points, name: row?.name ?? 'Manual execution preview'});
   if (!options.execute) return {...preview, executionId, omitted, revisions};
   if (row && !['INTENT', 'COMPLETED'].includes(row.state)) {await reconcilePublication(client, roots, row, planId); save();}
   requireThat(!row || row.state !== 'UNCERTAIN' || options['new-run'], 'UNCERTAIN publication; reconcile its exact run name or use --new-run.');

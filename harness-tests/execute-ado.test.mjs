@@ -169,7 +169,7 @@ test('D8 S7: lost attachment-link acknowledgement reuses the verified upload and
   assert.equal(f.ado.state.attachments.size, 1); assert.equal(f.ado.state.items.get(800).relations.filter(row => row.rel === 'AttachedFile').length, 1);
 });
 
-test('D8: an uncertain upload does not block another defect; recreation is scoped to its exact hash', async t => {
+test('D8: an uncertain upload does not block another defect and is recovered by ID and hash', async t => {
   const ado = await adoFixture(t), execution = await executionFixture(t, {organizationUrl: ado.config.organizationUrl, cases: [101, 102].map(id => ({id, rev: 1, title: `Case ${id}`, parameters: null, steps: [{action: 'Read status', expected: 'Status is 200'}]})), handler: (_, res) => {res.writeHead(500); res.end('{}');}});
   execution.apiStep(0, 0); execution.apiStep(0, 1); execution.freeze();
   for (let i = 0; i < 2; i++) {
@@ -177,11 +177,16 @@ test('D8: an uncertain upload does not block another defect; recreation is scope
     const path = 'evidence/context.png'; writeFileSync(join(executed.roots.runRoot, path), Buffer.concat([Buffer.from('89504e470d0a1a0a', 'hex'), Buffer.from(String(i))]));
     const record = registerEvidence(executed.run, executed.roots, {id: 'context', kind: 'screenshot', identity: attempt.identity, path, sanitized: true}); observations.evidence.push(record); attempt.evidenceIds.push(record.id); writeJson(join(executed.roots.runRoot, 'observations.json'), observations);
   }
-  let uploads = 0; ado.state.fault = ({path, res}) => {if (path === 'wit/attachments' && ++uploads === 1) {res.destroy(); return true;}};
+  let uploads = 0, lostId; ado.state.afterAttachmentUpload = ({id, res}) => {if (++uploads === 1) {lostId = id; res.destroy();}};
   const deliver = options => deliverExecution(execution.roots, execution.executionId, 'file-bugs', options, {client: createAdoClient({configuration: ado.config, roots: execution.roots, resolveCredential: () => ado.credential, fetchImpl: ado.fetchImpl}), inventory: async () => [{pid: process.pid, identity: '1'}]});
   const first = await deliver({execute: true}); assert.deepEqual(first.bugs.map(item => item.state), ['ATTACHMENTS_PENDING', 'COMPLETED']); assert.equal(uploads, 2);
   const second = await deliver({execute: true}); assert.equal(second.bugs[0].state, 'ATTACHMENTS_PENDING'); assert.equal(uploads, 2);
-  const third = await deliver({execute: true, recreate: first.bugs[0].uncertainAttachments[0]}); assert(third.bugs.every(item => item.state === 'COMPLETED')); assert.equal(uploads, 3); assert.equal(writes(ado).filter(item => item.path === 'wit/workitems/$bug').length, 2);
+  const request = first.bugs[0].writes.find(row => row.operation === 'upload-attachment');
+  const confirmation = {fingerprint: first.bugs[0].fingerprint, requestFingerprint: request.requestFingerprint, attachmentId: lostId};
+  await deliver({reconcile: true, confirmation});
+  const third = await deliver({execute: true});
+  assert(third.bugs.every(item => item.state === 'COMPLETED')); assert.equal(uploads, 2);
+  assert.equal(writes(ado).filter(item => item.path === 'wit/workitems/$bug').length, 2);
 });
 
 test('U4: publication indexes visit 500 cases and 50 defects once', () => {

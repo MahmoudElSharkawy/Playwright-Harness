@@ -1,7 +1,7 @@
 import {retainAssessment} from './fixtures/design-review.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {readFileSync, writeFileSync} from 'node:fs';
+import {readFileSync, writeFileSync, unlinkSync} from 'node:fs';
 import {join} from 'node:path';
 import {pathToFileURL} from 'node:url';
 import {fingerprint} from '../scripts/lib/execution-core/data.mjs';
@@ -323,6 +323,64 @@ test('partial acknowledgement keeps completed operation and resumes only remaini
   f.control.loseUpdate = true;
   const result = await publishDesign(f.roots, 'login', {...options, approval: preview.fingerprint}); assert.deepEqual(result.outcomes.map(row => row.status), ['applied', 'uncertain']);
   const recovered = await reconcileDesign(f.roots, 'login', options); assert.deepEqual(recovered.outcomes.map(row => row.status), ['applied', 'applied']); assert.equal(f.control.writes, 2);
+});
+
+function reviewEditedCases(f, proposal) {
+  const current = readDesign(f.roots, 'login');
+  const state = saveDesign(f.roots, 'login', {...proposal, head: current.head});
+  const {requirements} = f.design.review, ids = proposal.cases.map(row => row.id);
+  return assessDesign(f.roots, 'login', retainAssessment(f.roots, state, {version: 1, proposal: state.proposal, reviewer: 'independent',
+    cases: ids.map(id => ({id, verdict: 'pass', reason: 'Verifies the accepted account outcome.'})),
+    requirements: requirements.map(row => ({...row, caseIds: row.verdict === 'covered' ? ids : []}))}));
+}
+
+test('generated timestamps recover one saved case and carry approval for five unchanged pending cases', async t => {
+  const f = await adoDesignFixture(t), options = {client: f.client};
+  const proposal = {...f.proposal, cases: [], preparations: [], mappings: []};
+  for (let n = 1; n <= 7; n++) {
+    const id = `NEW-0${n}`;
+    proposal.cases.push({...f.proposal.cases[0], id, title: `Verify sign-in for account ${n}`, prerequisites: `Dedicated account ${n} exists.`});
+    proposal.mappings.push({...f.proposal.mappings[0], caseId: id});
+    proposal.preparations.push({...f.proposal.preparations[0], caseId: id});
+  }
+  reviewEditedCases(f, proposal);
+  for (const field of ['Custom.FirstDate', 'Custom.SecondDate']) {extraField(f, field, 'dateTime'); f.control.serverDefaults[field] = '0001-01-01T00:00:00Z';}
+  const preview = await previewDesign(f.roots, 'login', options), approved = {...options, approval: preview.fingerprint};
+  f.control.beforeWrite = () => {
+    Object.assign(f.control.serverDefaults, {'System.CreatedDate': '2026-12-04T12:00:00Z', 'Custom.FirstDate': '2026-12-04T12:00:00Z', 'Custom.SecondDate': '2026-12-04T12:00:00Z'});
+    f.control.loseCreate = true;
+  };
+  const first = await publishDesign(f.roots, 'login', approved);
+  assert.equal(first.outcomes[0].status, 'uncertain'); assert.equal(f.control.writes, 1);
+  unlinkSync(join(f.roots.projectRoot, first.outcomes[0].receipt));
+  f.control.loseCreate = false; f.control.beforeWrite = null;
+  const reconciled = await reconcileDesign(f.roots, 'login', {...options, confirmation: confirmation(preview.fingerprint)});
+  assert.equal(reconciled.outcomes[0].adoId, 800);
+  const revised = {...proposal, cases: proposal.cases.slice(1).map(row => row.id === 'NEW-07' ? {...row, title: 'Approved revised title'} : row),
+    preparations: proposal.preparations.slice(1), mappings: proposal.mappings.slice(1)};
+  reviewEditedCases(f, revised);
+  const next = await previewDesign(f.roots, 'login', options);
+  assert.deepEqual(next.approvalRequired, ['NEW-07']);
+  assert.deepEqual(next.carried.map(row => row.caseId), ['NEW-02', 'NEW-03', 'NEW-04', 'NEW-05', 'NEW-06']);
+  const resumed = await publishDesign(f.roots, 'login', {...options, selected: next.carried.map(row => row.caseId)});
+  assert.equal(resumed.mode, 'completed'); assert.equal(f.control.writes, 6);
+  await publishDesign(f.roots, 'login', {...options, approval: next.fingerprint});
+  await publishDesign(f.roots, 'login', {...options, approval: next.fingerprint});
+  assert.equal(f.control.writes, 7);
+  assert.equal(f.state.items.get(806).fields['System.Title'], 'Approved revised title');
+  assert.equal(f.state.items.get(200).relations.length, 7);
+});
+
+test('link existing case publishes only the missing Tested By relation', async t => {
+  const f = await adoDesignFixture(t), options = {client: f.client, selected: ['101']};
+  reviewEditedCases(f, {...f.proposal, cases: f.proposal.cases.map(row => row.id === '101' ? {...row, proposedAction: 'Link existing case'} : row)});
+  const preview = await previewDesign(f.roots, 'login', options);
+  assert.deepEqual(preview.operations[0].request.body.map(row => row.path), ['/rev', '/relations/-']);
+  await publishDesign(f.roots, 'login', {...options, approval: preview.fingerprint});
+  await publishDesign(f.roots, 'login', {...options, approval: preview.fingerprint});
+  assert.equal(f.control.writes, 1);
+  assert.equal(f.state.items.get(101).fields['System.Title'], 'Synthetic case 101');
+  assert.equal(f.state.items.get(101).relations.length, 1);
 });
 
 test('reuse verifies native content and repeated update reconciles existing preparation without loss', async t => {

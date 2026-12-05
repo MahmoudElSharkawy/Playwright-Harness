@@ -117,7 +117,6 @@ export function editBugReport(roots, reportId, input) {
 function verifiedAttachments(roots, state) {
   const records = state.evidence.filter(item => item.eligible), attachments = [...records];
   for (const record of records) {consumerPath(roots, record.path); readVerifiedEvidence({runRoot: roots.projectRoot}, record); if (record.kind === 'screenshot') inspectScreenshot(roots, record.path, record.sha256);}
-  for (const record of records.filter(item => item.kind === 'screenshot')) requireThat(state.annotations.some(item => item.record.source === record.path && item.record.sourceSha256 === record.sha256), 'Prepare a reviewed screenshot pair or an explicit bounded raw-only fallback before filing.');
   for (const annotation of state.annotations) {
     requireThat(annotation.draftFingerprint === annotationContext(state.draft), 'Annotation belongs to an earlier bug draft; revalidate its relevance.');
     if (annotation.record.state === 'RAW_ONLY') continue;
@@ -133,7 +132,15 @@ async function sourceFresh(client, state, storyWithRelations) {
     const expand = storyWithRelations === storyId ? '$expand=relations&' : '';
     const story = await client.read(`wit/workitems/${adoId(storyId)}?${expand}api-version=7.1`);
     await client.requireWorkItemProject(story);
-    requireThat(story.id === storyId && story.rev === revision, message);
+    requireThat(story.id === storyId && story.rev >= revision, message);
+    if (story.rev !== revision) {
+      let original;
+      try {original = await client.read(`wit/workitems/${storyId}/revisions/${revision}?api-version=7.1`);} catch {throw new Error(message);}
+      await client.requireWorkItemProject(original);
+      const relevant = ['System.Title', 'System.Description', 'Microsoft.VSTS.Common.AcceptanceCriteria', 'System.WorkItemType',
+        ...(client.configuration.bugs?.pathsFrom === 'story' ? ['System.AreaPath', 'System.IterationPath'] : [])];
+      requireThat(original.id === storyId && original.rev === revision && relevant.every(field => fingerprint(original.fields[field] ?? null) === fingerprint(story.fields[field] ?? null)), message);
+    }
     return story;
   };
   if (source?.postRun) {

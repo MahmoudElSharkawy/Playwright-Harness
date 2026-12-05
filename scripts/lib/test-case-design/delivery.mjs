@@ -1,5 +1,4 @@
-import {existsSync, readFileSync} from 'node:fs';
-import {consumerPath} from '../consumer-paths.mjs';
+import {existsSync} from 'node:fs';
 import {fingerprint, keys, requireThat} from '../execution-core/data.mjs';
 import {readBounded, writeJson} from '../execute/storage.mjs';
 import {requirementsClient} from '../requirements/sources.mjs';
@@ -10,14 +9,14 @@ import {discoverWorkItems} from '../integrations/ado-discovery.mjs';
 import {readDesign, lockDesign, saveDesignState, designPath, requireReviewed, stateToDesignView, compactCoverage} from './index.mjs';
 import {requireFreshDesign} from './sources.mjs';
 import {requireFreshReferences} from './references.mjs';
-import {coverage, renderDesign, preparationSteps, confirmedOutcomes} from './review.mjs';
+import {coverage, renderDesign, preparationSteps, confirmedOutcomes, designDeliveries} from './review.mjs';
 
 function planContent(plan) {const {fingerprint: approved, ...content} = plan; requireThat(/^[a-f0-9]{64}$/.test(approved) && fingerprint(content) === approved, 'Saved approval plan changed; inspect the original immutable preview.'); return plan;}
 function readPlan(roots, designId, approval) {requireThat(typeof approval === 'string' && /^[a-f0-9]{64}$/.test(approval), 'Publication requires the exact preview approval fingerprint.'); const plan = planContent(readBounded(designPath(roots, designId, `previews/${approval}.json`))); requireThat(plan.fingerprint === approval, 'Saved preview no longer matches the approved identity.'); return plan;}
 async function currentOperation(client, state, operation) {
-  const current = await prepareCaseOperation(client, state, state.draft.cases.find(row => row.id === operation.caseId), {fields: operation.publicationFields?.overrides ?? {}});
+  const current = await prepareCaseOperation(client, state, state.draft.cases.find(row => row.id === operation.caseId), {fields: operation.publicationFields?.overrides ?? {}, approvedDefaults: operation.publicationFields?.defaults});
   // Legacy previews never carried field metadata. Fresh validation still checks their exact native request.
-  if (!Object.hasOwn(operation, 'publicationFields')) delete current.publicationFields;
+  if (!Object.hasOwn(operation, 'publicationFields') && operation.action !== 'Link existing case') delete current.publicationFields;
   return current;
 }
 function nativeFieldPreview(operation) {
@@ -57,11 +56,14 @@ async function makePlan(roots, state, options) {
   await requireFreshDesign(roots, state, {...options, selected});
   const client = requirementsClient(roots, options), project = await client.projectIdentity(), origin = state.evidence.requirements.origin;
   requireThat(origin.organizationUrl === client.configuration.organizationUrl && origin.projectId.toLowerCase() === project.id.toLowerCase(), 'Source and configured publication destination differ.');
-  const operations = [], confirmed = [], fieldProblems = [];
+  const operations = [], confirmed = [], carried = [], fieldProblems = [];
+  const earlier = new Map();
+  for (const delivery of designDeliveries(state)) for (const outcome of delivery.outcomes) earlier.set(outcome.caseId, {...outcome, approval: outcome.approval ?? delivery.approval});
   for (const id of selected) {
     const outcome = confirmedOutcomes(state).find(row => row.caseId === id);
     if (outcome) {
-      const approved = readPlan(roots, state.id, outcome.approval); requireBinding(state, approved);
+      const approved = readPlan(roots, state.id, outcome.approval);
+      requireThat(approved.consumer === state.consumer, 'Completed case belongs to a different consumer.');
       const operation = approved.operations.find(row => row.caseId === id);
       requireThat(operation && completedOutcome(state, operation), 'Confirmed operation no longer matches its approved intent.');
       requireThat(!fields.has(id) || fingerprint(fields.get(id)) === fingerprint(operation.publicationFields?.overrides ?? {}), 'Completed field intent changed; refresh and propose an Update using the returned ADO ID.');
@@ -69,12 +71,23 @@ async function makePlan(roots, state, options) {
       operations.push(operation); confirmed.push({caseId: id, adoId: outcome.adoId, status: outcome.status});
     } else {
       requireThat(!state.created[id], 'This temporary ID was already created; refresh and use its returned ADO ID.');
-      try {operations.push(await prepareCaseOperation(client, state, state.draft.cases.find(row => row.id === id), {fields: fields.get(id) ?? {}}));}
+      try {
+        const previous = earlier.get(id);
+        const approved = previous && ['pending', 'failed'].includes(previous.status) ? readPlan(roots, state.id, previous.approval) : null;
+        const prior = approved?.operations.find(row => row.caseId === id);
+        const operation = await prepareCaseOperation(client, state, state.draft.cases.find(row => row.id === id), {fields: fields.get(id) ?? prior?.publicationFields?.overrides ?? {}, approvedDefaults: prior?.publicationFields?.defaults});
+        operations.push(operation);
+        const intent = ({identity, ...content}) => fingerprint(content);
+        if (prior && approved.consumer === state.consumer && approved.source === state.source && approved.destination.storyId === origin.storyId
+          && approved.destination.projectId === project.id && approved.destination.organizationUrl === client.configuration.organizationUrl
+          && previous.requestFingerprint === requestFingerprint(prior) && intent(prior) === intent(operation)) carried.push({caseId: id, approval: previous.approval});
+      }
       catch (error) {if (!error.fieldProblems) throw error; fieldProblems.push(`${id}: ${error.fieldProblems.join('; ')}`);}
     }
   }
   requireThat(!fieldProblems.length, `Test Case publication fields need correction: ${fieldProblems.join(' | ')}.`);
-  const plan = {version: 1, consumer: state.consumer, source: state.source, proposal: state.proposal, assessment: state.assessment, approvalGeneration: state.approvalGeneration ?? 0, selected, confirmed,
+  const plan = {version: 1, consumer: state.consumer, source: state.source, proposal: state.proposal, assessment: state.assessment, approvalGeneration: state.approvalGeneration ?? 0, selected, confirmed, carried,
+    approvalRequired: selected.filter(id => ![...confirmed, ...carried].some(row => row.caseId === id)),
     destination: {organizationUrl: client.configuration.organizationUrl, projectId: project.id, project: project.name, storyId: origin.storyId}, operations,
     coverage: coverage(state, selected, {roots}), rendered: renderDesign(state.draft, state), fieldPreview: operations.map(nativeFieldPreview), preparationPreview: selected.map(id => ({caseId: id, steps: preparationSteps(state.draft.cases.find(row => row.id === id), state.draft.preparations.find(row => row.caseId === id))})), note: 'Creation links to the story atomically. Local receipts retain delivery identities. Existing unrelated Description, tags and relationships are preserved. Validate-only requests check fields, rules and permissions; they do not publish cases.'};
   return {...plan, fingerprint: fingerprint(plan)};
@@ -93,18 +106,28 @@ export async function previewDesign(roots, designId, options = {}) {
 export async function publishDesign(roots, designId, options = {}) {
   const release = lockDesign(roots, designId);
   try {
-    let state = readDesign(roots, designId); const plan = readPlan(roots, designId, options.approval); requireBinding(state, plan);
+    let state = readDesign(roots, designId);
+    const plan = options.approval === undefined && options.selected ? await makePlan(roots, state, options) : readPlan(roots, designId, options.approval);
+    if (options.approval === undefined) {
+      requireThat(plan.approvalRequired.length === 0, `Approval needed only for changed or new cases: ${plan.approvalRequired.join(', ')}.`);
+      const file = designPath(roots, designId, `previews/${plan.fingerprint}.json`);
+      if (!existsSync(file)) writeJson(file, plan, {exclusive: true, maxNodes: 500000});
+    }
+    requireBinding(state, plan);
     const client = requirementsClient(roots, options); await destination(client, plan);
     const archived = state.deliveryHistory?.find(delivery => delivery.approval === plan.fingerprint);
     if (archived) return result(roots, state, plan, archived);
     if (state.delivery) {
       if (state.delivery.approval !== plan.fingerprint) requireThat(state.delivery.outcomes.every(row => ['applied', 'unchanged', 'failed', 'pending'].includes(row.status)), 'Reconcile the previous approved delivery before using another preview.');
       else {
-        if (state.delivery.outcomes.some(row => ['uncertain', 'dispatching'].includes(row.status))) return {...result(roots, state, plan), mode: 'reconciliation-required'};
+        if (state.delivery.outcomes.some((row, index) => ['uncertain', 'dispatching'].includes(row.status) && plan.operations[index].relation)) return result(roots, state, plan);
         if (state.delivery.outcomes.every(row => ['applied', 'unchanged'].includes(row.status))) return result(roots, state, plan);
       }
     }
-    const selected = plan.selected.filter(id => !completedOutcome(state, plan.operations.find(row => row.caseId === id)));
+    const requested = options.selected ?? plan.selected;
+    requireThat(requested.length > 0 && new Set(requested).size === requested.length && requested.every(id => plan.selected.includes(id)), 'Choose only cases in the approved preview.');
+    const selected = requested.filter(id => !completedOutcome(state, plan.operations.find(row => row.caseId === id))
+      && !(state.delivery?.approval === plan.fingerprint && state.delivery.outcomes.some(row => row.caseId === id && ['uncertain', 'dispatching'].includes(row.status))));
     if (selected.length) {
       requireReviewed(state, selected, roots);
       await requireFreshDesign(roots, state, {...options, selected});
@@ -113,6 +136,7 @@ export async function publishDesign(roots, designId, options = {}) {
     for (const operation of plan.operations) {
       const completed = completedOutcome(state, operation);
       if (completed) {await verifyCaseOperation(client, operation, completed.adoId, {historical: true}); continue;}
+      if (!selected.includes(operation.caseId)) continue;
       requireThat(!state.created[operation.caseId], 'This temporary ID was already created; refresh and use its returned ADO ID.');
       const current = await currentOperation(client, state, operation);
       requireThat(fingerprint(current) === fingerprint(operation), 'Native request changed; review and approve a new preview.');
@@ -120,7 +144,7 @@ export async function publishDesign(roots, designId, options = {}) {
     if (state.delivery?.approval !== plan.fingerprint) state = saveDesignState(roots, designId, {...state, deliveryHistory: [...(state.deliveryHistory ?? []), ...(state.delivery ? [state.delivery] : [])], delivery: {approval: plan.fingerprint, selected: plan.selected, outcomes: plan.operations.map(operation => completedOutcome(state, operation) ?? {caseId: operation.caseId, operationId: operation.identity, approval: plan.fingerprint, status: 'pending', adoId: operation.adoId, requestFingerprint: requestFingerprint(operation)})}});
     const saveOutcome = (index, change) => {state.delivery.outcomes[index] = {...state.delivery.outcomes[index], ...change}; const outcome = state.delivery.outcomes[index]; if (outcome.status === 'applied' && outcome.caseId.startsWith('NEW-')) state.created[outcome.caseId] = outcome.adoId; state = saveDesignState(roots, designId, state);};
     for (const [index, operation] of plan.operations.entries()) {
-      if (['applied', 'unchanged'].includes(state.delivery.outcomes[index].status)) continue;
+      if (!selected.includes(operation.caseId) || ['applied', 'unchanged'].includes(state.delivery.outcomes[index].status)) continue;
       try {
         requireReviewed(state, [operation.caseId], roots);
         await requireFreshDesign(roots, state, {...options, selected: [operation.caseId]});
@@ -134,28 +158,30 @@ export async function publishDesign(roots, designId, options = {}) {
         try {
           item = await delivery.write(operation.adoId ? 'edit-case' : 'create-case', operation.request.route, operation.request.body, {method: operation.request.method, patch: true,
             onIdentity(identity) {saveOutcome(index, {adoId: identity.workItemId});}});
-        } catch (error) {saveOutcome(index, {status: error.delivery?.effect === 'not-executed' ? 'failed' : 'uncertain', reason: `Dispatch was not verified. Reconcile the durable receipt before continuing.${error.delivery?.diagnostic ? ` ${error.delivery.diagnostic}` : ''}`}); return result(roots, state, plan);}
+        } catch (error) {
+          const rejected = error.delivery?.effect === 'not-executed';
+          saveOutcome(index, {status: rejected ? 'failed' : 'uncertain', reason: error.delivery?.diagnostic ?? 'Dispatch was not verified. Reconcile the durable receipt before retrying this case.'});
+          if (!rejected && operation.relation) return result(roots, state, plan);
+          continue;
+        }
         const remoteId = adoId(item.id); saveOutcome(index, {adoId: remoteId, status: 'uncertain'});
         const verified = await verifyCaseOperation(client, operation, remoteId);
         delivery.verified({workItemId: remoteId, revision: verified.rev}); delivery.finish();
-        saveOutcome(index, {status: 'applied', revision: verified.rev, url: `${plan.destination.organizationUrl}/${encodeURIComponent(plan.destination.project)}/_workitems/edit/${remoteId}`});
+        saveOutcome(index, {status: 'applied', ...(operation.relation ? {linkedStory: true} : {}), revision: verified.rev, url: `${plan.destination.organizationUrl}/${encodeURIComponent(plan.destination.project)}/_workitems/edit/${remoteId}`});
       } catch (error) {
         const status = ['dispatching', 'uncertain'].includes(state.delivery.outcomes[index].status) ? 'uncertain' : 'failed';
-        saveOutcome(index, {status, reason: error.delivery ? 'Unverified delivery; inspect receipt.' : error.code ? 'Local receipt or IO failed.' : error.message}); return result(roots, state, plan);
+        saveOutcome(index, {status, reason: error.delivery ? 'Unverified delivery; inspect receipt.' : error.code ? 'Local receipt or IO failed.' : error.message});
+        if (status === 'uncertain' && operation.relation) return result(roots, state, plan);
       }
     }
     return result(roots, state, plan);
   } finally {release();}
 }
 
-function receiptIdentity(roots, outcome, operation, approval) {
+function receiptIdentity(client, outcome, operation, approval) {
   if (!outcome.receipt) return null;
-  requireThat(/^\.harness\/state\/integrations\/[a-f\d-]{36}\.jsonl$/i.test(outcome.receipt), 'Invalid delivery receipt location.');
-  const bytes = readFileSync(consumerPath(roots, outcome.receipt), 'utf8'); requireThat(Buffer.byteLength(bytes) <= 2 * 1024 * 1024, 'Receipt exceeds bound.');
-  const lines = bytes.trimEnd().split('\n'), events = [];
-  for (const [index, line] of lines.entries()) {
-    try {events.push(JSON.parse(line));} catch {requireThat(index === lines.length - 1 && !bytes.endsWith('\n'), 'Delivery receipt is corrupt.');}
-  }
+  const events = client.receiptEvents(outcome.receipt);
+  if (!events.length || events.every(event => ['incomplete', 'verification-incomplete'].includes(event.event))) return null;
   requireThat(events[0]?.event === 'authorized' && events[0].sourceFingerprint === approval && events[0].kind === 'case-design', 'Receipt does not match this approved delivery.');
   const expected = adoRequestFingerprint(operation.request.route, operation.request.method, operation.request.body);
   requireThat(events.some(event => event.event === 'prepared' && event.requestFingerprint === expected) && events.filter(event => event.requestFingerprint).every(event => event.requestFingerprint === expected), 'Receipt request fingerprint differs from approved intent.');
@@ -180,7 +206,7 @@ export async function reconcileDesign(roots, designId, options = {}) {
       const outcome = state.delivery.outcomes[index];
       if (['pending', 'failed'].includes(outcome.status)) continue;
       try {
-        const acknowledged = operation.request ? receiptIdentity(roots, outcome, operation, outcome.approval ?? plan.fingerprint) : undefined;
+        const acknowledged = operation.request ? receiptIdentity(client, outcome, operation, outcome.approval ?? plan.fingerprint) : undefined;
         const selected = confirmation?.caseId === operation.caseId ? adoId(confirmation.adoId) : undefined;
         requireThat(!acknowledged || [outcome.adoId, selected].every(value => !value || value === acknowledged), 'The selected or saved ADO ID conflicts with the acknowledged ID.');
         const known = outcome.adoId || acknowledged || operation.adoId;
@@ -194,7 +220,7 @@ export async function reconcileDesign(roots, designId, options = {}) {
         }
         requireThat(known || selected, 'Creation ID is unknown. Confirm the ADO ID for this case and approval before resuming.');
         const item = await verifyCaseOperation(client, operation, adoId(known || selected), {historical: true});
-        state.delivery.outcomes[index] = {...outcome, status: operation.request ? 'applied' : 'unchanged', adoId: item.id, revision: item.rev, url: `${plan.destination.organizationUrl}/${encodeURIComponent(plan.destination.project)}/_workitems/edit/${item.id}`, reconciled: true, ...(!known && selected ? {confirmation: {source: 'user', adoId: item.id}} : {})};
+        state.delivery.outcomes[index] = {...outcome, status: operation.request ? 'applied' : 'unchanged', ...(operation.request && operation.relation ? {linkedStory: true} : {}), adoId: item.id, revision: item.rev, url: `${plan.destination.organizationUrl}/${encodeURIComponent(plan.destination.project)}/_workitems/edit/${item.id}`, reconciled: true, ...(!known && selected ? {confirmation: {source: 'user', adoId: item.id}} : {})};
         delete state.delivery.outcomes[index].reason;
         if (operation.request && outcome.caseId.startsWith('NEW-')) state.created[outcome.caseId] = item.id;
       } catch (error) {state.delivery.outcomes[index] = {...outcome, status: 'uncertain', reason: error.code ? 'Recovery read failed.' : error.message};}

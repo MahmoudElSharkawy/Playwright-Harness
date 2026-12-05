@@ -6,7 +6,7 @@ import {projectArgument, consumerPath} from '../consumer-paths.mjs';
 import {loadAdoConfiguration, readConsumerJson, adoId, requireValue} from './config.mjs';
 import {createAdoClient, AdoError} from './ado-client.mjs';
 import {createAdoTestSource, adoSuiteToSource, adoStoryToSource} from './ado-source.mjs';
-import {createAdoTestManagement, prepareLegacyPublication} from './ado-management.mjs';
+import {createAdoTestManagement, prepareLegacyPublication, prepareCiPublication} from './ado-management.mjs';
 import {createAdoSourceControl} from './ado-delivery.mjs';
 import {slugify, pascalCase, renderSpec, selfTest} from './ado-steps.mjs';
 import {writeText} from '../execute/storage.mjs';
@@ -15,10 +15,10 @@ import {withTransition} from '../execute/lock.mjs';
 const options = {
   'fetch-ado-suite': {values: ['plan', 'suite', 'list-suites', 'org', 'org-url', 'project', 'env', 'out', 'source-out'], flags: ['list-plans', 'force', 'dry-run', 'json', 'revisions']},
   'fetch-ado-story': {values: ['story', 'links', 'org', 'org-url', 'project', 'env', 'out', 'source-out'], flags: ['force', 'dry-run', 'json', 'revisions']},
-  'publish-ado-results': {values: ['plan', 'suite', 'value', 'point-map'], flags: ['mark-automated', 'all', 'dry-run', 'execute']},
+  'publish-ado-results': {values: ['plan', 'suite', 'value', 'point-map', 'ctrf', 'build', 'run-key'], flags: ['mark-automated', 'all', 'dry-run', 'execute']},
   'tag-ado-workitem': {values: ['id', 'ids', 'tag'], flags: ['dry-run', 'execute']},
   'relink-ado-story': {values: ['id', 'ids', 'story'], flags: ['dry-run', 'execute']},
-  'edit-ado-cases': {values: ['input', 'approval'], flags: ['dry-run', 'execute']},
+  'edit-ado-cases': {values: ['input', 'approval', 'selected'], flags: ['dry-run', 'execute']},
   'ado-pr': {values: ['title', 'description', 'description-file', 'source', 'target', 'repository'], flags: ['draft', 'dry-run', 'execute', 'json']}
 };
 function argumentsFor(command, args) {
@@ -108,7 +108,7 @@ export async function runCompatibility(command, argv, dependencies = {}) {
   if (command === 'fetch-ado-suite' && argv.length === 1 && argv[0] === '--self-test') return selfTest();
   const {roots, args} = projectArgument(argv), opt = argumentsFor(command, args);
   const configured = loadAdoConfiguration(roots, {org: opt.org, organizationUrl: opt['org-url'], project: opt.project}, dependencies.environment);
-  const client = createAdoClient({...configured, roots, ...(dependencies.fetchImpl ? {fetchImpl: dependencies.fetchImpl} : {})}), config = client.configuration;
+  const client = createAdoClient({...configured, roots, fetchImpl: dependencies.fetchImpl, inventory: dependencies.inventory}), config = client.configuration;
   if (command === 'fetch-ado-suite') {
     const source = createAdoTestSource(client);
     if (opt['list-plans']) return source.listPlans();
@@ -127,22 +127,32 @@ export async function runCompatibility(command, argv, dependencies = {}) {
   const management = createAdoTestManagement(client);
   if (command === 'edit-ado-cases') {
     requireValue(opt.input, 'Supply --input with a consumer case-edit proposal.');
-    return management.editCases({input: readConsumerJson(roots, opt.input), execute: opt.execute ?? false, approval: opt.approval});
+    return management.editCases({input: readConsumerJson(roots, opt.input), execute: opt.execute ?? false, approval: opt.approval, selected: opt.selected?.split(',').map(value => adoId(value.trim()))});
   }
   if (command === 'tag-ado-workitem' || command === 'relink-ado-story') {
     requireValue(!(opt.id && opt.ids) && (opt.id || opt.ids), 'Supply --id or --ids.'); const ids = (opt.ids ?? opt.id).split(',').map(value => adoId(value.trim()));
     return command === 'tag-ado-workitem' ? management.tag({ids, tag: opt.tag, execute: opt.execute ?? false}) : management.relink({ids, storyId: opt.story, execute: opt.execute ?? false});
   }
   if (command === 'publish-ado-results') {
-    const suiteId = adoId(opt.suite), folder = `execution-tests/ado-suite-${suiteId}`, manifest = readConsumerJson(roots, `${folder}/_suite.json`);
+    const suiteId = adoId(opt.suite);
+    if (opt.ctrf || opt.build) {
+      requireValue(opt.ctrf && opt.build && opt['point-map'] && !opt['mark-automated'] && !opt.all && !opt.value && !opt['run-key'], 'CI publication needs --ctrf, --build, and --point-map and only publishes outcomes.');
+      const {publication, pointIds} = prepareCiPublication(readConsumerJson(roots, opt.ctrf), readConsumerJson(roots, opt['point-map']));
+      const buildId = adoId(opt.build);
+      return management.publish({publication, pointIds, planId: adoId(opt.plan ?? config.planId), suiteId, buildId, execute: opt.execute ?? false, environment: dependencies.environment});
+    }
+    const folder = `execution-tests/ado-suite-${suiteId}`, manifest = readConsumerJson(roots, `${folder}/_suite.json`);
     const planId = adoId(opt.plan ?? manifest.planId); sameDestination(manifest, config, planId, suiteId);
     const state = readConsumerJson(roots, `${folder}/_verify-state.json`);
     if (manifest.sourceFingerprint) requireValue(state.sourceFingerprint === manifest.sourceFingerprint, 'Verification source fingerprint is missing or stale; verify the current source.');
     const publication = prepareLegacyPublication(manifest, state);
     requireValue(!opt.all, '--all no longer bypasses verification; select and verify the intended manifest scope.');
-    if (opt['mark-automated']) return management.markAutomation({publication, tests: pointers(roots, manifest), value: opt.value ?? 'Automated', execute: opt.execute ?? false});
+    if (opt['mark-automated']) {
+      requireValue(!opt['run-key'], '--run-key only applies to result publication.');
+      return management.markAutomation({publication, tests: pointers(roots, manifest), value: opt.value ?? 'Automated', execute: opt.execute ?? false});
+    }
     requireValue(!opt.value, '--value is only valid with --mark-automated.');
-    return management.publish({publication, planId, suiteId, pointIds: opt['point-map'] ? readConsumerJson(roots, opt['point-map']) : {}, execute: opt.execute ?? false});
+    return management.publish({publication, planId, suiteId, pointIds: opt['point-map'] ? readConsumerJson(roots, opt['point-map']) : {}, runKey: opt['run-key'], execute: opt.execute ?? false});
   }
   let source = opt.source;
   if (!source) { try { source = execFileSync('git', ['branch', '--show-current'], {cwd: roots.projectRoot, encoding: 'utf8', windowsHide: true, stdio: ['ignore', 'pipe', 'ignore']}).trim(); } catch { throw new Error('Cannot resolve current branch; supply --source.'); } }
