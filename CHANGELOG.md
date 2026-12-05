@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+## 4.6.2 — Azure DevOps write recovery
+
+### Upgrade actions
+
+- Download the 4.6.2 archive and checksum from the same release, verify SHA-256, and re-run setup in each consumer project.
+- If your Azure pipeline publishes to Test Plans, review the updated pipeline example. Configure the CTRF-to-test-point map, grant Build Read to the publishing credential, and publish from one job after parallel jobs finish.
+
+### Changes
+
+- Resume interrupted Azure DevOps writes by verifying earlier effects before retrying. Recovery covers test cases, bugs and attachments, comments, work-item updates, test runs, and Azure Repos pull requests. (#190)
+- Publish mapped CTRF results from clean Azure Pipelines agents. The sample checks for existing JUnit results and artifacts before publishing. (#190)
+- Update installation links to `iTestFlow/iTestFlow-Harness` and clarify how to upgrade while preserving project customizations. (#187, #188)
+
 ## 4.6.1 — Azure DevOps delivery verification
 
 ### Upgrade actions
